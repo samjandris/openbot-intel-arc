@@ -22,6 +22,50 @@ EXPECTED_RESOLVER = '''function resolveLinuxGpuMode(input) {
 }'''
 
 
+EXPECTED_SERVER_RESOLVER = '''function resolveLinuxGpuMode(input) {
+	if (input.platform !== "linux") return {
+		hardwareAcceleration: true,
+		reason: "not-linux"
+	};
+	if (input.disableGpu === "1") return {
+		hardwareAcceleration: false,
+		reason: "environment-off"
+	};
+	if (!input.server && input.disableGpu === "0") return {
+		hardwareAcceleration: true,
+		reason: "environment-on"
+	};
+	if (input.crash?.chromium === input.chromiumMajor) return {
+		hardwareAcceleration: false,
+		reason: "gpu-process-crash"
+	};
+	if (input.server) return {
+		hardwareAcceleration: true,
+		reason: "server"
+	};
+	if (input.unfinishedStart?.chromium === input.chromiumMajor) {
+		if (input.unfinishedStart.crashed || input.unfinishedStart.retried) return {
+			hardwareAcceleration: false,
+			reason: "unfinished-start"
+		};
+		return {
+			hardwareAcceleration: true,
+			reason: "unfinished-start-retry"
+		};
+	}
+	return {
+		hardwareAcceleration: true,
+		reason: "default"
+	};
+}'''
+MAIN_BUNDLE = "out/main/index.js"
+SUPPORTED_ENTRY_POINTS = {"./out/main/index.js", "./out/main/start.js"}
+SERVER_BRANCH = '''if (input.server) return {
+		hardwareAcceleration: true,
+		reason: "server"
+	};'''
+
+
 def function(text, name):
     found = re.findall(r"function " + name + r"\([^\n]*\) \{\n.*?\n\}", text, re.S)
     if len(found) != 1:
@@ -31,7 +75,10 @@ def function(text, name):
 
 def patch_main(text):
     resolver = function(text, "resolveLinuxGpuMode")
-    if re.sub(r"\s+", "", resolver) != re.sub(r"\s+", "", EXPECTED_RESOLVER):
+    normalized = lambda value: re.sub(r"\s+", "", value)
+    if normalized(resolver) == normalized(EXPECTED_SERVER_RESOLVER):
+        return patch_server_policy(text, resolver)
+    if normalized(resolver) != normalized(EXPECTED_RESOLVER):
         raise ValueError("GPU fallback policy changed; upstream requires review")
     configure = function(text, "configureLinuxGpu")
     required = [
@@ -56,6 +103,40 @@ def patch_main(text):
     )
     prefix = 'import { configureOpenBotServerGraphics } from "/usr/local/lib/openbot-graphics/runtime.mjs";\n'
     return prefix + text.replace(configure, updated, 1)
+
+def patch_server_policy(text, resolver):
+    configure = function(text, "configureLinuxGpu")
+    read_mode = function(text, "readLinuxGpuMode")
+    required = [
+        'readLinuxGpuMode(options.userDataPath, options.server);',
+        'if (mode.reason === "not-linux") return mode;',
+        'if (runsWebGlOnCpu(mode, options.server)) app.commandLine.appendSwitch("enable-unsafe-swiftshader");',
+        'if (mode.reason === "server") app.commandLine.appendSwitch("disable-gpu-compositing");',
+        'app.disableHardwareAcceleration();',
+        'writeGpuFailure(startPath, chromiumMajor, mode.reason === "unfinished-start-retry");',
+        'app.on("child-process-gone",',
+        'writeGpuFailure(crashPath, chromiumMajor);',
+    ]
+    if (any(configure.count(part) != 1 for part in required)
+            or read_mode.count("server,") != 1
+            or resolver.count(SERVER_BRANCH) != 1):
+        raise ValueError("Server GPU configuration changed; upstream requires review")
+    if "configureOpenBotServerGraphics" in text:
+        raise ValueError("Refusing an already patched application")
+    # Keep input.server true, so a desktop-only OPENBOT_DISABLE_GPU=0 override
+    # cannot bypass a server crash record. Opt-in servers use the upstream
+    # unfinished-start retry policy instead of the partial-acceleration branch.
+    updated_resolver = resolver.replace(
+        SERVER_BRANCH,
+        SERVER_BRANCH.replace("if (input.server)", 'if (input.server && process.env.OPENBOT_SERVER_GPU !== "1")'),
+        1,
+    )
+    marker = 'if (mode.reason === "not-linux") return mode;'
+    updated_configure = configure.replace(
+        marker, marker + "\n  configureOpenBotServerGraphics(app, options, mode);", 1
+    )
+    prefix = 'import { configureOpenBotServerGraphics } from "/usr/local/lib/openbot-graphics/runtime.mjs";\n'
+    return prefix + text.replace(resolver, updated_resolver, 1).replace(configure, updated_configure, 1)
 
 
 def read_archive(path):
@@ -92,9 +173,14 @@ def main():
     source, output = map(Path, sys.argv[1:3])
     stream, header, start = read_archive(source)
     package = json.loads(read_entry(stream, start, entry(header, "package.json")))
-    if package["name"] != "openbot" or package["main"] != "./out/main/index.js":
+    if package["name"] != "openbot" or package["main"] not in SUPPORTED_ENTRY_POINTS:
         raise ValueError("Unexpected application package")
-    info = entry(header, "out/main/index.js")
+    # The modern start.js is a bootstrap; the guarded policy lives in index.js.
+    if package["main"] == "./out/main/start.js":
+        bootstrap = read_entry(stream, start, entry(header, "out/main/start.js"))
+        if bootstrap.count(b'await import("./index.js");') != 1:
+            raise ValueError("Unexpected application bootstrap; upstream requires review")
+    info = entry(header, MAIN_BUNDLE)
     original = read_entry(stream, start, info)
     patched = patch_main(original.decode()).encode()
     block_size = info["integrity"]["blockSize"]
@@ -118,13 +204,14 @@ def main():
     stream.close()
     os.chmod(output, 0o644)
     check, checked, base = read_archive(output)
-    assert read_entry(check, base, entry(checked, "out/main/index.js")) == patched
+    assert read_entry(check, base, entry(checked, MAIN_BUNDLE)) == patched
     check.close()
     if len(sys.argv) > 3:
-        Path(sys.argv[3]).write_text(json.dumps({
-            "resolver": function(patched.decode(), "resolveLinuxGpuMode"),
-            "configure": function(patched.decode(), "configureLinuxGpu"),
-        }))
+        patched_text = patched.decode()
+        policy = {name: function(patched_text, name) for name in ("resolveLinuxGpuMode", "configureLinuxGpu")}
+        if package["main"] == "./out/main/start.js":
+            policy.update({name: function(patched_text, name) for name in ("readLinuxGpuMode", "runsWebGlOnCpu")})
+        Path(sys.argv[3]).write_text(json.dumps(policy))
     print(f"Patched OpenBot {package['version']}; GPU crash policy and ASAR integrity metadata retained")
 
 

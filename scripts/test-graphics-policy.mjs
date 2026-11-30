@@ -3,25 +3,55 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const policy = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-function mode({ optIn, disabled, crash, unfinished, server = true, platform = 'linux' } = {}) {
+const modern = Boolean(policy.readLinuxGpuMode);
+function mode({ optIn, disabled, crash, unfinished, mismatch, server = true, platform = 'linux' } = {}) {
   let disabledCalls = 0;
+  const switches = [];
+  const runtimeCalls = [];
   const context = {
     process: { platform, env: { OPENBOT_SERVER_GPU: optIn, OPENBOT_DISABLE_GPU: disabled }, versions: { chrome: '152.1' } },
-    app: { disableHardwareAcceleration: () => disabledCalls++ },
+    app: { disableHardwareAcceleration: () => disabledCalls++, commandLine: { appendSwitch: name => switches.push(name) } },
     join: (...parts) => parts.join('/'), GPU_START_FILE: 'gpu-start.json', GPU_CRASH_FILE: 'gpu-crash.json',
+    chromiumMajorVersion: () => '152',
     readGpuFailure: path => path.endsWith('gpu-crash.json') ? crash : unfinished,
-    configureOpenBotServerGraphics: () => {},
+    readUnfinishedStart: () => unfinished,
+    configureOpenBotServerGraphics: (_app, options, result) => {
+      if (!options.server || optIn !== '1') return;
+      runtimeCalls.push(result.reason);
+      if (mismatch && result.hardwareAcceleration) {
+        result.hardwareAcceleration = false;
+        result.reason = 'render-device-mismatch';
+      }
+    },
   };
-  const result = runInNewContext(policy.resolver + '\n' + policy.configure + '\nconfigureLinuxGpu({ userDataPath:"/fixture", ownsInstance:false, server:' + server + ' })', context);
-  return { ...JSON.parse(JSON.stringify(result)), disabledCalls };
+  const source = Object.values(policy).join('\n');
+  const result = runInNewContext(source + '\nconfigureLinuxGpu({ userDataPath:"/fixture", ownsInstance:false, server:' + server + ' })', context);
+  return { ...JSON.parse(JSON.stringify(result)), disabledCalls, switches, runtimeCalls };
 }
-assert.deepEqual(mode(), { hardwareAcceleration: false, reason: 'server', disabledCalls: 1 });
-assert.deepEqual(mode({ optIn: '0', disabled: '0' }), { hardwareAcceleration: false, reason: 'server', disabledCalls: 1 });
-assert.deepEqual(mode({ optIn: '1' }), { hardwareAcceleration: true, reason: 'default', disabledCalls: 0 });
-assert.deepEqual(mode({ optIn: '1', disabled: '1' }), { hardwareAcceleration: false, reason: 'environment-off', disabledCalls: 1 });
-assert.deepEqual(mode({ optIn: '1', crash: { chromium: '152' } }), { hardwareAcceleration: false, reason: 'gpu-process-crash', disabledCalls: 1 });
-assert.deepEqual(mode({ optIn: '1', unfinished: { chromium: '152' } }), { hardwareAcceleration: false, reason: 'unfinished-start', disabledCalls: 1 });
+const check = (options, hardwareAcceleration, reason, disabledCalls) => {
+  const actual = mode(options);
+  assert.deepEqual({ hardwareAcceleration: actual.hardwareAcceleration, reason: actual.reason, disabledCalls: actual.disabledCalls },
+    { hardwareAcceleration, reason, disabledCalls });
+  return actual;
+};
+
+check({}, modern, 'server', modern ? 0 : 1);
+check({ optIn: '0', disabled: '0' }, modern, 'server', modern ? 0 : 1);
+const optedIn = check({ optIn: '1' }, true, 'default', 0);
+assert.deepEqual(optedIn.runtimeCalls, ['default']);
+assert.ok(!optedIn.switches.includes('disable-gpu-compositing'));
+assert.ok(!optedIn.switches.includes('enable-unsafe-swiftshader'));
+check({ optIn: '1', disabled: '1' }, false, 'environment-off', 1);
+check({ optIn: '1', crash: { chromium: '152' } }, false, 'gpu-process-crash', 1);
+check({ optIn: '1', unfinished: { chromium: '152', crashed: true } }, false, 'unfinished-start', 1);
+check({ optIn: '1', mismatch: true }, false, 'render-device-mismatch', 1);
 assert.equal(mode({ optIn: '1', crash: { chromium: '151' } }).hardwareAcceleration, true);
 assert.equal(mode({ server: false }).hardwareAcceleration, true);
 assert.equal(mode({ platform: 'darwin' }).reason, 'not-linux');
-console.log('PASS: actual packaged GPU policy keeps opt-out, crash fallback and unfinished-start fallback.');
+if (modern) {
+  assert.ok(mode().switches.includes('disable-gpu-compositing'));
+  check({ optIn: '1', disabled: '0', crash: { chromium: '152' } }, false, 'gpu-process-crash', 1);
+  check({ optIn: '1', unfinished: { chromium: '152', crashed: false } }, true, 'unfinished-start-retry', 0);
+  check({ optIn: '1', unfinished: { chromium: '152', retried: true } }, false, 'unfinished-start', 1);
+}
+console.log('PASS: packaged GPU policy preserves opt-out, crash/unfinished-start fallback and upstream behavior without opt-in.');

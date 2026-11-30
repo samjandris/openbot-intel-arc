@@ -59,13 +59,12 @@ jobs:
         env:
           UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
         run: bash scripts/ci-build.sh "$UPSTREAM_VERSION"
-      - name: Publish immutable candidate; rolling requires release approval
+      - name: Publish immutable candidate only
         if: github.event_name != 'pull_request'
         env:
           REGISTRY_TOKEN: ${{ github.token }}
           REGISTRY_USER: ${{ github.actor }}
           UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
-          GRAPHICS_ROLLING_APPROVED: ${{ vars.GRAPHICS_ROLLING_APPROVED }}
         shell: bash
         run: |
           set -euo pipefail
@@ -75,13 +74,9 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
           docker tag openbot-a380-ci "$image:$immutable"
           docker push "$image:$immutable"
-          if [[ "$GRAPHICS_ROLLING_APPROVED" == true ]]; then
-            docker tag openbot-a380-ci "$image:unraid"
-            docker push "$image:unraid"
-          fi
           {
             echo "Image: $image:$immutable"
-            echo "Rolling publication enabled: ${GRAPHICS_ROLLING_APPROVED:-false}"
+            echo "The :unraid tag is unchanged; promote a reviewed digest after A380 validation."
             echo "Upstream version: $UPSTREAM_VERSION"
             echo "Software checks passed. No GPU runner: A380 hardware validation is performed on Unraid."
             docker image inspect "$image:$immutable" --format '{{json .RepoDigests}}'

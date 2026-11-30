@@ -6,7 +6,7 @@ against the same `/data` directory. Build only through GitHub Actions.
 
 ## Initial replacement
 
-1. Confirm the published workflow built **0.52.1**, and copy the published digest
+1. Confirm the workflow built the intended upstream version, and copy the published digest
    from its summary. Confirm public, anonymous pulling works before stopping
    production. Verify the A380 PCI node and device group still match the script.
 2. Obtain action-time approval for mapping only `/dev/dri/renderD128` and adding
@@ -80,7 +80,7 @@ Do not recursively chown shared appdata or change host device permissions.
 Use the installed CA Auto Update Applications plugin and its existing schedule.
 Confirm `openbot` is included in its current global/per-container policy. No
 replacement scheduler, Docker socket mount, or extra OpenBot instance is needed.
-The rolling `unraid` tag is updated only after CI software checks succeed.
+The rolling `unraid` tag is updated separately, after CI and target A380 hardware checks succeed.
 An immutable tag/digest can be put in the managed template to pin or roll back a
 later version. A later upstream database migration may require a matching data
 backup; preserve complete `/data` before such a restore.
@@ -90,7 +90,7 @@ Use the Unraid Docker tab for image pulls and replacement. Keep the production t
 mounts, ports, security options, nonroot user and numeric device group. Keep only the render node
 identified on the target machine. Do not add a primary DRM device, privileged mode or a Docker socket.
 
-1. Set repository variable `GRAPHICS_ROLLING_APPROVED=false`. Build an immutable candidate with
+1. Build an immutable candidate with
    GitHub Actions. This leaves the existing `:unraid` tag available for scheduled updates.
 2. Trial the update on the existing `openbot` container only, after the backup below. Do not create
    a separate test installation. Keep the current image available until all target-machine checks pass.
@@ -110,7 +110,7 @@ identified on the target machine. Do not add a primary DRM device, privileged mo
 7. Keep the new private graphics report and logs. Check existing account/configuration/history,
    GPU process security, exactly one running production-data user, and `openbot-gpu-test` hardware
    encode/ffprobe/decode output. Software CI does not replace this hardware test.
-8. After success, set `GRAPHICS_ROLLING_APPROVED=true` for normal future scheduled builds. On failure,
+8. After success, promote the verified digest. Future scheduled builds publish candidates only. On failure,
    keep it false, promote the previous working digest back to `:unraid`, and restore the saved
    repository/template through the Docker tab. Use the pinned local image if registry access fails.
    Restore the data archive only if required; first preserve the current data directory separately.

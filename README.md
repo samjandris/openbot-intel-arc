@@ -6,11 +6,11 @@ GitHub Actions builds it; Unraid only pulls it.
 
 The first image uses OpenBot **0.52.1**. CI resolves each official version to a
 digest, preserves its nonroot user and entrypoint, validates the software, then
-publishes an immutable version/run tag and the rolling `unraid` tag:
+publishes an immutable version/run tag. Unraid follows the separately promoted `unraid` tag:
 
 ```text
 ghcr.io/samjandris/openbot-intel-arc:unraid
-ghcr.io/samjandris/openbot-intel-arc:0.52.1-a380.1-RUN_ID-RUN_ATTEMPT
+ghcr.io/samjandris/openbot-intel-arc:0.81.3-graphics.1-RUN_ID-RUN_ATTEMPT
 ```
 
 Only agent video-processing commands select hardware encoding. Electron/browser
@@ -38,7 +38,7 @@ render node for the encode helper.
 
 ## Updates
 
-The workflow starts pinned to `upstream-version.txt` (0.52.1). After initial
+Non-scheduled builds use `upstream-version.txt` (0.81.3) unless a version is specified. After initial
 hardware validation, set repository variable `TRACK_UPSTREAM_STABLE=true`.
 Scheduled and subsequent builds then select the latest non-draft, non-prerelease
 OpenBot release. Daily checks rebuild the derived image with current Ubuntu media
@@ -88,8 +88,7 @@ fixture in an in-memory partition. It checks Intel rendering, GPU compositing, W
 navigation, a green WebGL screenshot and CDP JPEG capture. It opens no remote debug port and reads
 no existing browser profile. Set it to `0` to skip the fixture. These reports and images must stay private.
 
-New builds publish immutable `VERSION-graphics.1-RUN-ATTEMPT` candidate tags. Until the repository
-variable `GRAPHICS_ROLLING_APPROVED=true` is set, builds leave `:unraid` unchanged. The separate
-promotion workflow moves an exact reviewed digest to `:unraid` without rebuilding. Enable rolling
-publication only after target-machine validation. Daily upstream stable-release checks continue;
-an incompatible patch fails the build and leaves the last published deployment tag intact.
+New builds publish immutable `VERSION-graphics.1-RUN-ATTEMPT` candidate tags. They do
+not move `:unraid`. After A380 hardware validation, the separate promotion workflow
+moves a reviewed digest to `:unraid` without rebuilding. Daily upstream stable-release
+checks continue. An incompatible patch fails closed and leaves deployment untouched.
