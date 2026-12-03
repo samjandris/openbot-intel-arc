@@ -104,20 +104,25 @@ identified on the target machine. Do not add a primary DRM device, privileged mo
    archives all of `/data`, compares the archive with the stopped source, tests gzip and verifies
    SHA256. The destination must be outside `/data`. Success deliberately leaves OpenBot stopped
    for immediate replacement. Failure attempts to restart the working container.
-6. Run the **Promote a reviewed image digest** workflow with the exact CI-tested digest. Do not rebuild
-   between review and promotion. In the Docker tab, force-update only `openbot`, then start it if
-   Unraid retained its stopped state. Verify the managed template still has all required options.
+6. In the Unraid Docker tab, pin only the existing `openbot` template to the exact immutable
+   candidate tag or digest from a successful **publishing** run. A build-only run does not
+   produce a pullable image. Verify the resolved digest before starting the replacement.
+   Keep `:unraid` unchanged and ensure the updater cannot replace the trial image. Start only
+   `openbot` and verify the template still has all required options.
 7. Keep the new private graphics report and logs. Check existing account/configuration/history,
    GPU process security, exactly one running production-data user, and `openbot-gpu-test` hardware
    encode/ffprobe/decode output. Software CI does not replace this hardware test.
-8. After success, promote the verified digest. Future scheduled builds publish candidates only. On failure,
-   keep it false, promote the previous working digest back to `:unraid`, and restore the saved
-   repository/template through the Docker tab. Use the pinned local image if registry access fails.
-   Restore the data archive only if required; first preserve the current data directory separately.
+8. On success, run **Promote a reviewed image digest** once, using the exact host-tested
+   digest. Verify `:unraid` resolves to it before switching the template back to the rolling
+   tag. Future scheduled builds publish candidates only. On failure, leave `:unraid` unchanged
+   and restore the saved repository/template through the Docker tab. Use the pinned local image
+   if registry access fails. If data migrated incompatibly, preserve the current data separately
+   and restore the verified pretrial archive before starting the previous image.
 
 Reports, profiles, inspect output, keyrings and data backups must never enter Git or CI artifacts.
 If the Docker tab cannot restore the image, the host-side emergency command is
 `bash scripts/rollback-graphics.sh VERIFIED_BACKUP_DIRECTORY PINNED_LOCAL_IMAGE_TAG`.
 It checks the pinned image against the saved image ID, restores the complete saved configuration,
 pins the managed template to that local image and retains the current data. It does not change
-global autostart or updater settings. Restore the public rolling tag separately before resuming it.
+global autostart or updater settings. If a digest was already promoted, restore the prior reviewed
+rolling tag before returning the template to automatic updates.
