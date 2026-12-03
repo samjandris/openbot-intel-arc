@@ -1,7 +1,7 @@
 name: Build validated OpenBot A380 image
 on:
   push:
-    branches: [main]
+    branches: ['fix/openbot-0.82.0-arc']
   pull_request:
   schedule:
     - cron: '9 5 * * *'
@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +45,7 @@ jobs:
             version=$(jq -r .tag_name <<<"$release")
             version=${version#v}
           elif [[ -z "$version" ]]; then
-            version=$(cat upstream-version.txt)
+            version=0.82.0
           fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -59,25 +58,3 @@ jobs:
         env:
           UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
         run: bash scripts/ci-build.sh "$UPSTREAM_VERSION"
-      - name: Publish immutable candidate only
-        if: github.event_name != 'pull_request'
-        env:
-          REGISTRY_TOKEN: ${{ github.token }}
-          REGISTRY_USER: ${{ github.actor }}
-          UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          immutable="$UPSTREAM_VERSION-graphics.1-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          docker tag openbot-a380-ci "$image:$immutable"
-          docker push "$image:$immutable"
-          {
-            echo "Image: $image:$immutable"
-            echo "The :unraid tag is unchanged; promote a reviewed digest after A380 validation."
-            echo "Upstream version: $UPSTREAM_VERSION"
-            echo "Software checks passed. No GPU runner: A380 hardware validation is performed on Unraid."
-            docker image inspect "$image:$immutable" --format '{{json .RepoDigests}}'
-          } >> "$GITHUB_STEP_SUMMARY"
