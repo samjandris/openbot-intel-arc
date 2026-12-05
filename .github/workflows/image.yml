@@ -1,18 +1,16 @@
 name: Build validated OpenBot A380 image
 on:
   push:
-    branches: ['test/openbot-0.83.0-arc']
+    branches: ['test/openbot-0.84.0-arc']
 
 concurrency:
-  group: isolated-openbot-a380-083
+  group: isolated-openbot-a380-084
   cancel-in-progress: false
 permissions:
   contents: read
 
 jobs:
   build:
-    # Enable after the initial pinned 0.52.1 deployment passes A380 validation.
-    if: github.event_name != 'schedule' || vars.TRACK_UPSTREAM_STABLE == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -20,32 +18,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Choose stable upstream release
-        id: upstream
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REQUESTED_VERSION: ${{ inputs.upstream_version }}
-          TRACK_UPSTREAM_STABLE: ${{ vars.TRACK_UPSTREAM_STABLE }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${REQUESTED_VERSION:-}"
-          if [[ -z "$version" && "$TRACK_UPSTREAM_STABLE" == true && "$GITHUB_EVENT_NAME" == schedule ]]; then
-            release=$(gh api repos/nightly-labs/openbot/releases/latest)
-            test "$(jq -r '.draft or .prerelease' <<<"$release")" = false
-            version=$(jq -r .tag_name <<<"$release")
-            version=${version#v}
-          elif [[ -z "$version" ]]; then
-            version=0.83.0
-          fi
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Validate configuration transforms and shell syntax
         run: |
           bash scripts/test-transforms.sh
           python3 scripts/test-graphics-patch.py
           node --check scripts/graphics-runtime.mjs
       - name: Build from official digest and validate software
-        env:
-          UPSTREAM_VERSION: ${{ steps.upstream.outputs.version }}
-        run: bash scripts/ci-build.sh "$UPSTREAM_VERSION"
+        run: bash scripts/ci-build.sh 0.84.0
