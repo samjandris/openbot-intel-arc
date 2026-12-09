@@ -1,10 +1,10 @@
 name: Build validated OpenBot A380 image
 on:
   push:
-    branches: ['test/openbot-0.86.1-arc']
+    branches: ['test/openbot-0.87.0-arc']
 
 concurrency:
-  group: isolated-openbot-a380-0861
+  group: isolated-openbot-a380-0870
   cancel-in-progress: false
 permissions:
   contents: read
@@ -24,4 +24,4 @@ jobs:
           python3 scripts/test-graphics-patch.py
           node --check scripts/graphics-runtime.mjs
       - name: Build from official digest and validate software
-        run: bash scripts/ci-build.sh 0.86.1
+        run: bash scripts/ci-build.sh 0.87.0
