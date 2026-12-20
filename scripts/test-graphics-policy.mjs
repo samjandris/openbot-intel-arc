@@ -13,6 +13,7 @@ function mode({ optIn, disabled, crash, unfinished, mismatch, server = true, pla
     app: { disableHardwareAcceleration: () => disabledCalls++, commandLine: { appendSwitch: name => switches.push(name) } },
     join: (...parts) => parts.join('/'), GPU_START_FILE: 'gpu-start.json', GPU_CRASH_FILE: 'gpu-crash.json',
     chromiumMajorVersion: () => '152',
+    quitOnGpuRestartLoop: () => {},
     readGpuFailure: path => path.endsWith('gpu-crash.json') ? crash : unfinished,
     readUnfinishedStart: () => unfinished,
     configureOpenBotServerGraphics: (_app, options, result) => {
@@ -50,6 +51,11 @@ assert.equal(mode({ server: false }).hardwareAcceleration, true);
 assert.equal(mode({ platform: 'darwin' }).reason, 'not-linux');
 if (modern) {
   assert.ok(mode().switches.includes('disable-gpu-compositing'));
+  if (policy.startGpuProcessOnSwiftShader) {
+    assert.ok(mode().switches.includes('use-angle'));
+    assert.ok(mode().switches.includes('disable-gpu-process-crash-limit'));
+    assert.ok(mode({ optIn: '1', crash: { chromium: '152' } }).switches.includes('disable-gpu-process-crash-limit'));
+  }
   check({ optIn: '1', disabled: '0', crash: { chromium: '152' } }, false, 'gpu-process-crash', 1);
   check({ optIn: '1', unfinished: { chromium: '152', crashed: false } }, true, 'unfinished-start-retry', 0);
   check({ optIn: '1', unfinished: { chromium: '152', retried: true } }, false, 'unfinished-start', 1);
