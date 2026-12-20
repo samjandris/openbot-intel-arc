@@ -107,11 +107,31 @@ def patch_main(text):
 def patch_server_policy(text, resolver):
     configure = function(text, "configureLinuxGpu")
     read_mode = function(text, "readLinuxGpuMode")
+    old_server_switch = 'if (mode.reason === "server") app.commandLine.appendSwitch("disable-gpu-compositing");'
+    new_server_switch = 'if (mode.reason === "server") startGpuProcessOnSwiftShader(options.ownsInstance);'
+    if configure.count(old_server_switch) + configure.count(new_server_switch) != 1:
+        raise ValueError("Unexpected server GPU selection; upstream requires review")
+    if new_server_switch in configure:
+        software = function(text, "startGpuProcessOnSwiftShader")
+        for part in (
+            'app.commandLine.appendSwitch("disable-gpu-compositing");',
+            'app.commandLine.appendSwitch("use-gl", "angle");',
+            'app.commandLine.appendSwitch("use-angle", "swiftshader-webgl");',
+            'app.commandLine.appendSwitch("disable-gpu-process-crash-limit");',
+            'if (ownsInstance) quitOnGpuRestartLoop();',
+        ):
+            if software.count(part) != 1:
+                raise ValueError("SwiftShader fallback changed; upstream requires review")
+        for part in (
+            'app.commandLine.appendSwitch("disable-gpu-process-crash-limit");',
+            'if (options.ownsInstance) quitOnGpuRestartLoop();',
+        ):
+            if configure.count(part) != 1:
+                raise ValueError("GPU restart-loop handling changed; upstream requires review")
     required = [
         'readLinuxGpuMode(options.userDataPath, options.server);',
         'if (mode.reason === "not-linux") return mode;',
         'if (runsWebGlOnCpu(mode, options.server)) app.commandLine.appendSwitch("enable-unsafe-swiftshader");',
-        'if (mode.reason === "server") app.commandLine.appendSwitch("disable-gpu-compositing");',
         'app.disableHardwareAcceleration();',
         'writeGpuFailure(startPath, chromiumMajor, mode.reason === "unfinished-start-retry");',
         'app.on("child-process-gone",',
@@ -211,6 +231,8 @@ def main():
         policy = {name: function(patched_text, name) for name in ("resolveLinuxGpuMode", "configureLinuxGpu")}
         if package["main"] == "./out/main/start.js":
             policy.update({name: function(patched_text, name) for name in ("readLinuxGpuMode", "runsWebGlOnCpu")})
+            if "startGpuProcessOnSwiftShader(" in policy["configureLinuxGpu"]:
+                policy["startGpuProcessOnSwiftShader"] = function(patched_text, "startGpuProcessOnSwiftShader")
         Path(sys.argv[3]).write_text(json.dumps(policy))
     print(f"Patched OpenBot {package['version']}; GPU crash policy and ASAR integrity metadata retained")
 
