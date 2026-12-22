@@ -58,6 +58,102 @@ EXPECTED_SERVER_RESOLVER = '''function resolveLinuxGpuMode(input) {
 		reason: "default"
 	};
 }'''
+
+# OpenBot 0.94.0 extracted from the official amd64 image; review the entire policy
+# together, including GPU restart fallback and owner-only startup/crash monitoring.
+EXPECTED_REFACTORED_POLICY = {
+    "resolveLinuxGpuMode": '''function resolveLinuxGpuMode(input) {
+	const { platform, server, disableGpu, chromiumMajor, crash, unfinishedStart } = input;
+	if (platform !== "linux") return gpuMode("not-linux");
+	switch (disableGpu) {
+		case "1": return gpuMode("environment-off");
+		case "0": if (!server) return gpuMode("environment-on");
+	}
+	if (crash?.chromium === chromiumMajor) return gpuMode("gpu-process-crash");
+	if (server) return gpuMode("server");
+	if (unfinishedStart?.chromium !== chromiumMajor) return gpuMode("default");
+	return gpuMode(unfinishedStart.crashed || unfinishedStart.retried ? "unfinished-start" : "unfinished-start-retry");
+}''',
+    "gpuMode": '''function gpuMode(reason) {
+	return {
+		reason,
+		hardwareAcceleration: accelerationByReason[reason]
+	};
+}''',
+    "configureLinuxGpu": '''function configureLinuxGpu({ userDataPath, server, ownsInstance, startConfirmMs }) {
+	const mode = readLinuxGpuMode(userDataPath, server);
+	if (process.platform !== "linux") return mode;
+	if (runsWebGlOnCpu(mode, server)) app.commandLine.appendSwitch("enable-unsafe-swiftshader");
+	if (mode.reason === "server") startGpuProcessOnSwiftShader(ownsInstance);
+	if (!mode.hardwareAcceleration) {
+		app.disableHardwareAcceleration();
+		app.commandLine.appendSwitch("disable-gpu-process-crash-limit");
+		if (ownsInstance) {
+			quitOnGpuRestartLoop();
+			if (mode.reason === "gpu-process-crash" || mode.reason === "unfinished-start") {
+				const marker = join(userDataPath, mode.reason === "unfinished-start" ? GPU_START_FILE : GPU_CRASH_FILE);
+				const override = server ? "" : " or set OPENBOT_DISABLE_GPU=0";
+				logger$7.warn(`Using software rendering (${mode.reason}). Remove ${marker}${override} to retry hardware acceleration.`);
+			}
+		}
+	} else if (ownsInstance) monitorGpu(userDataPath, mode, startConfirmMs ?? STARTUP_GRACE_MS);
+	return mode;
+}''',
+    "readLinuxGpuMode": '''function readLinuxGpuMode(userDataPath, server) {
+	const linux = process.platform === "linux";
+	return resolveLinuxGpuMode({
+		platform: process.platform,
+		server,
+		disableGpu: process.env.OPENBOT_DISABLE_GPU,
+		chromiumMajor: chromiumMajorVersion(),
+		crash: linux ? readGpuFailure(join(userDataPath, GPU_CRASH_FILE)) : void 0,
+		unfinishedStart: linux ? readUnfinishedStart(join(userDataPath, GPU_START_FILE)) : void 0
+	});
+}''',
+    "monitorGpu": '''function monitorGpu(userDataPath, mode, confirmAfterMs) {
+	const chromiumMajor = chromiumMajorVersion();
+	const crashPath = join(userDataPath, GPU_CRASH_FILE);
+	if (mode.reason === "unfinished-start-retry") logger$7.warn("The previous start stopped before it was confirmed, with no crash dump. The GPU gets one more start.");
+	if (mode.reason !== "server") {
+		const startPath = join(userDataPath, GPU_START_FILE);
+		writeGpuFailure(startPath, chromiumMajor, mode.reason === "unfinished-start-retry");
+		const confirmStart = () => removeFile(startPath);
+		app.whenReady().then(() => setTimeout(confirmStart, confirmAfterMs));
+		app.once("before-quit", confirmStart);
+	}
+	let stopping = false;
+	const stop = () => {
+		stopping = true;
+	};
+	app.once("before-quit", stop);
+	app.whenReady().then(() => powerMonitor.on("shutdown", stop));
+	app.on("child-process-gone", (_, details) => {
+		if (stopping || !isGpuFailure(details)) return;
+		logger$7.warn(`GPU failure: ${details.reason} (exit code ${details.exitCode}).`);
+		writeGpuFailure(crashPath, chromiumMajor);
+	});
+}''',
+    "runsWebGlOnCpu": '''function runsWebGlOnCpu(mode, server) {
+	return server ? mode.reason === "server" : mode.reason !== "environment-off";
+}''',
+    "startGpuProcessOnSwiftShader": '''function startGpuProcessOnSwiftShader(ownsInstance) {
+	app.commandLine.appendSwitch("disable-gpu-compositing");
+	app.commandLine.appendSwitch("use-gl", "angle");
+	app.commandLine.appendSwitch("use-angle", "swiftshader-webgl");
+	app.commandLine.appendSwitch("disable-gpu-process-crash-limit");
+	if (ownsInstance) quitOnGpuRestartLoop();
+}''',
+    "accelerationByReason": '''var accelerationByReason = {
+	default: true,
+	server: true,
+	"not-linux": true,
+	"environment-on": true,
+	"environment-off": false,
+	"unfinished-start": false,
+	"unfinished-start-retry": true,
+	"gpu-process-crash": false
+};''',
+}
 MAIN_BUNDLE = "out/main/index.js"
 SUPPORTED_ENTRY_POINTS = {"./out/main/index.js", "./out/main/start.js"}
 SERVER_BRANCH = '''if (input.server) return {
@@ -76,6 +172,8 @@ def function(text, name):
 def patch_main(text):
     resolver = function(text, "resolveLinuxGpuMode")
     normalized = lambda value: re.sub(r"\s+", "", value)
+    if normalized(resolver) == normalized(EXPECTED_REFACTORED_POLICY["resolveLinuxGpuMode"]):
+        return patch_refactored_policy(text)
     if normalized(resolver) == normalized(EXPECTED_SERVER_RESOLVER):
         return patch_server_policy(text, resolver)
     if normalized(resolver) != normalized(EXPECTED_RESOLVER):
@@ -159,6 +257,39 @@ def patch_server_policy(text, resolver):
     return prefix + text.replace(resolver, updated_resolver, 1).replace(configure, updated_configure, 1)
 
 
+def extract_refactored_policy(text):
+    result = {name: function(text, name) for name in EXPECTED_REFACTORED_POLICY
+              if name != "accelerationByReason"}
+    table = re.findall(r"(?m)^var accelerationByReason = \{\n.*?^\};", text, re.S | re.M)
+    if len(table) != 1:
+        raise ValueError("GPU reason map changed; upstream requires review")
+    result["accelerationByReason"] = table[0]
+    return result
+
+
+def patch_refactored_policy(text):
+    actual = extract_refactored_policy(text)
+    normalize = lambda value: re.sub(r"\s+", "", value)
+    if any(normalize(actual[name]) != normalize(expected)
+           for name, expected in EXPECTED_REFACTORED_POLICY.items()):
+        raise ValueError("Refactored GPU policy changed; upstream requires review")
+    if "configureOpenBotServerGraphics" in text:
+        raise ValueError("Refusing an already patched application")
+    resolver = actual["resolveLinuxGpuMode"]
+    configure = actual["configureLinuxGpu"]
+    server_branch = 'if (server) return gpuMode("server");'
+    marker = 'if (process.platform !== "linux") return mode;'
+    # Keep the server input true so the desktop override cannot bypass crash records.
+    # Only make the ordinary server SwiftShader branch conditional on explicit opt-in.
+    resolver_patched = resolver.replace(
+        server_branch,
+        server_branch.replace("if (server)", 'if (server && process.env.OPENBOT_SERVER_GPU !== "1")'), 1)
+    configure_patched = configure.replace(
+        marker, marker + "\n  configureOpenBotServerGraphics(app, { userDataPath, server, ownsInstance, startConfirmMs }, mode);", 1)
+    prefix = 'import { configureOpenBotServerGraphics } from "/usr/local/lib/openbot-graphics/runtime.mjs";\n'
+    return prefix + text.replace(resolver, resolver_patched, 1).replace(configure, configure_patched, 1)
+
+
 def read_archive(path):
     stream = path.open("rb")
     first = stream.read(16)
@@ -202,19 +333,7 @@ def main():
             raise ValueError("Unexpected application bootstrap; upstream requires review")
     info = entry(header, MAIN_BUNDLE)
     original = read_entry(stream, start, info)
-    text = original.decode()
-    try:
-        patched = patch_main(text).encode()
-    except ValueError:
-        # Temporary review-branch diagnostics: show only the public upstream GPU functions.
-        for name in ("resolveLinuxGpuMode", "gpuMode", "configureLinuxGpu", "readLinuxGpuMode", "monitorGpu", "runsWebGlOnCpu", "startGpuProcessOnSwiftShader"):
-            match = re.search(r"(?m)^function " + name + r"\(.*?^\}", text, re.S | re.M)
-            if match and len(match.group()) < 8000:
-                print(match.group(), flush=True)
-        match = re.search(r"(?m)^(?:const|let|var) accelerationByReason = \{.*?^\};", text, re.S | re.M)
-        if match and len(match.group()) < 2000:
-            print(match.group(), flush=True)
-        raise
+    patched = patch_main(original.decode()).encode()
     block_size = info["integrity"]["blockSize"]
     if not isinstance(block_size, int) or not 0 < block_size <= 16 * 1024 * 1024:
         raise ValueError("Unexpected ASAR integrity block size")
@@ -245,6 +364,8 @@ def main():
             policy.update({name: function(patched_text, name) for name in ("readLinuxGpuMode", "runsWebGlOnCpu")})
             if "startGpuProcessOnSwiftShader(" in policy["configureLinuxGpu"]:
                 policy["startGpuProcessOnSwiftShader"] = function(patched_text, "startGpuProcessOnSwiftShader")
+        if "gpuMode(" in policy["resolveLinuxGpuMode"]:
+            policy.update(extract_refactored_policy(patched_text))
         Path(sys.argv[3]).write_text(json.dumps(policy))
     print(f"Patched OpenBot {package['version']}; GPU crash policy and ASAR integrity metadata retained")
 
