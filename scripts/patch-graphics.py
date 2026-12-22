@@ -202,7 +202,19 @@ def main():
             raise ValueError("Unexpected application bootstrap; upstream requires review")
     info = entry(header, MAIN_BUNDLE)
     original = read_entry(stream, start, info)
-    patched = patch_main(original.decode()).encode()
+    text = original.decode()
+    try:
+        patched = patch_main(text).encode()
+    except ValueError:
+        # Temporary review-branch diagnostics: show only the public upstream GPU functions.
+        for name in ("resolveLinuxGpuMode", "gpuMode", "configureLinuxGpu", "readLinuxGpuMode", "monitorGpu", "runsWebGlOnCpu", "startGpuProcessOnSwiftShader"):
+            match = re.search(r"(?m)^function " + name + r"\(.*?^\}", text, re.S | re.M)
+            if match and len(match.group()) < 8000:
+                print(match.group(), flush=True)
+        match = re.search(r"(?m)^(?:const|let|var) accelerationByReason = \{.*?^\};", text, re.S | re.M)
+        if match and len(match.group()) < 2000:
+            print(match.group(), flush=True)
+        raise
     block_size = info["integrity"]["blockSize"]
     if not isinstance(block_size, int) or not 0 < block_size <= 16 * 1024 * 1024:
         raise ValueError("Unexpected ASAR integrity block size")
