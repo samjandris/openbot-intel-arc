@@ -60,6 +60,16 @@ class PatchTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 patch.patch_main(mutated)
 
+    def test_restart_loop_policy_guard(self):
+        original = "\n".join(patch.EXPECTED_RESTART_LOOP_POLICY.values())
+        updated = patch.patch_main(original)
+        self.assertIn('if (server && restartLoop?.chromium === chromiumMajor)', updated)
+        self.assertIn('(!server || process.env.OPENBOT_SERVER_GPU === "1")', updated)
+        self.assertIn(patch.EXPECTED_RESTART_LOOP_POLICY["quitOnGpuRestartLoop"], updated)
+        for name, fixture in patch.EXPECTED_RESTART_LOOP_POLICY.items():
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                patch.patch_main(original.replace(fixture, fixture.replace("{", "{/*drift*/", 1), 1))
+
     def test_archive_round_trip_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

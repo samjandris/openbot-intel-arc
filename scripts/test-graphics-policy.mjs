@@ -5,7 +5,8 @@ import { runInNewContext } from 'node:vm';
 const policy = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const modern = Boolean(policy.readLinuxGpuMode);
 const refactored = Boolean(policy.monitorGpu);
-function mode({ optIn, disabled, crash, unfinished, mismatch, server = true, platform = 'linux', ownsInstance = false, crashEvent = false } = {}) {
+const restartAware = policy.resolveLinuxGpuMode.includes('server-gpu-restart-loop');
+function mode({ optIn, disabled, crash, unfinished, restartLoop, mismatch, server = true, platform = 'linux', ownsInstance = false, crashEvent = false } = {}) {
   let disabledCalls = 0;
   const switches = [];
   const runtimeCalls = [];
@@ -16,13 +17,13 @@ function mode({ optIn, disabled, crash, unfinished, mismatch, server = true, pla
     process: { platform, env: { OPENBOT_SERVER_GPU: optIn, OPENBOT_DISABLE_GPU: disabled }, versions: { chrome: '152.1' } },
     app: { disableHardwareAcceleration: () => disabledCalls++, commandLine: { appendSwitch: name => switches.push(name) },
       whenReady: () => ({ then: () => {} }), once: () => {}, on: (name, handler) => handlers.set(name, handler) },
-    join: (...parts) => parts.join('/'), GPU_START_FILE: 'gpu-start.json', GPU_CRASH_FILE: 'gpu-crash.json',
+    join: (...parts) => parts.join('/'), GPU_START_FILE: 'gpu-start.json', GPU_CRASH_FILE: 'gpu-crash.json', GPU_RESTART_LOOP_FILE: 'gpu-restart-loop.json',
     chromiumMajorVersion: () => '152',
     quitOnGpuRestartLoop: () => loopGuard++,
     STARTUP_GRACE_MS: 30000, logger$7: { warn: () => {} },
     writeGpuFailure: (...args) => writes.push(args), removeFile: () => {},
     isGpuFailure: details => details.type === 'GPU' && details.reason === 'crashed',
-    readGpuFailure: path => path.endsWith('gpu-crash.json') ? crash : unfinished,
+    readGpuFailure: path => path.endsWith('gpu-crash.json') ? crash : path.endsWith('gpu-restart-loop.json') ? restartLoop : unfinished,
     readUnfinishedStart: () => unfinished,
     configureOpenBotServerGraphics: (_app, options, result) => {
       if (!options.server || optIn !== '1') return;
@@ -68,6 +69,13 @@ if (modern) {
   check({ optIn: '1', disabled: '0', crash: { chromium: '152' } }, false, 'gpu-process-crash', 1);
   check({ optIn: '1', unfinished: { chromium: '152', crashed: false } }, true, 'unfinished-start-retry', 0);
   check({ optIn: '1', unfinished: { chromium: '152', retried: true } }, false, 'unfinished-start', 1);
+}
+if (restartAware) {
+  check({ restartLoop: { chromium: '152' } }, false, 'server-gpu-restart-loop', 1);
+  const loop = check({ optIn: '1', disabled: '0', restartLoop: { chromium: '152' } }, false, 'server-gpu-restart-loop', 1);
+  assert.ok(!loop.switches.includes('enable-unsafe-swiftshader'));
+  check({ optIn: '1', restartLoop: { chromium: '151' } }, true, 'default', 0);
+  check({ server: false, restartLoop: { chromium: '152' } }, true, 'default', 0);
 }
 if (refactored) {
   // Test the actual packaged monitor entry point: owner-only writes and existing crash-loop fallback.
