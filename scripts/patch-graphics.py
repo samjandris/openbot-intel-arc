@@ -272,6 +272,207 @@ EXPECTED_RESTART_LOOP_POLICY = {
 };''',
 }
 
+# Official 0.96.4 amd64 ASAR; separate desktop Wayland recovery policy.
+EXPECTED_WAYLAND_POLICY = {'resolveLinuxGpuMode': 'function resolveLinuxGpuMode(input) {\n'
+                        '\tconst { platform, server, disableGpu, chromiumMajor, unfinishedStart, restartLoop } = '
+                        'input;\n'
+                        '\tif (platform !== "linux") return gpuMode("not-linux");\n'
+                        '\tswitch (disableGpu) {\n'
+                        '\t\tcase "1": return gpuMode("environment-off");\n'
+                        '\t\tcase "0": if (!server) return gpuMode("environment-on");\n'
+                        '\t}\n'
+                        '\tif (server) return gpuMode(restartLoop?.chromium === chromiumMajor ? '
+                        '"server-gpu-restart-loop" : "server");\n'
+                        '\tconst crash = input.crash?.chromium === chromiumMajor ? input.crash : void 0;\n'
+                        '\tconst crashPlatform = crash?.platform ?? (input.movedForSoftwareRendering ? "wayland" : '
+                        '"x11");\n'
+                        '\tif (crash && (input.windowPlatform === "wayland" || crashPlatform === "x11")) return '
+                        'gpuMode("gpu-process-crash");\n'
+                        '\tif (crash && (unfinishedStart?.chromium !== chromiumMajor || unfinishedStart.writtenAt <= '
+                        'crash.writtenAt)) return gpuMode("wayland-gpu-process-crash");\n'
+                        '\tif (unfinishedStart?.chromium !== chromiumMajor) return gpuMode("default");\n'
+                        '\treturn gpuMode(unfinishedStart.crashed || unfinishedStart.retried ? "unfinished-start" : '
+                        '"unfinished-start-retry");\n'
+                        '}',
+ 'gpuMode': 'function gpuMode(reason) {\n'
+            '\treturn {\n'
+            '\t\treason,\n'
+            '\t\thardwareAcceleration: accelerationByReason[reason]\n'
+            '\t};\n'
+            '}',
+ 'configureLinuxGpu': 'function configureLinuxGpu({ userDataPath, server, ownsInstance, movedForSoftwareRendering }) '
+                      '{\n'
+                      '\tconst mode = readLinuxGpuMode(userDataPath, server, movedForSoftwareRendering);\n'
+                      '\tif (process.platform !== "linux") return mode;\n'
+                      '\tif (mode.reason !== "environment-off" && mode.reason !== "server-gpu-restart-loop") '
+                      'app.commandLine.appendSwitch("enable-unsafe-swiftshader");\n'
+                      '\tif (mode.reason === "server") {\n'
+                      '\t\tstartGpuProcessOnSwiftShader(ownsInstance, join(userDataPath, GPU_RESTART_LOOP_FILE));\n'
+                      '\t\treturn mode;\n'
+                      '\t}\n'
+                      '\tif (!mode.hardwareAcceleration) {\n'
+                      '\t\tapp.disableHardwareAcceleration();\n'
+                      '\t\tapp.commandLine.appendSwitch("disable-gpu-process-crash-limit");\n'
+                      '\t\tif (ownsInstance) {\n'
+                      '\t\t\tquitOnGpuRestartLoop();\n'
+                      '\t\t\tif (mode.reason === "gpu-process-crash" || mode.reason === "unfinished-start") {\n'
+                      '\t\t\t\tconst marker = join(userDataPath, mode.reason === "unfinished-start" ? GPU_START_FILE : '
+                      'GPU_CRASH_FILE);\n'
+                      '\t\t\t\tlogger$7.warn(`Using software rendering (${mode.reason}). Remove ${marker} or set '
+                      'OPENBOT_DISABLE_GPU=0 to retry hardware acceleration.`);\n'
+                      '\t\t\t}\n'
+                      '\t\t\tif (mode.reason === "server-gpu-restart-loop") logger$7.warn(`WebGL is off because the '
+                      'GPU process stopped in a loop. Remove ${join(userDataPath, GPU_RESTART_LOOP_FILE)} to try it '
+                      'again.`);\n'
+                      '\t\t}\n'
+                      '\t} else if (ownsInstance) monitorGpu(userDataPath, mode, movedForSoftwareRendering);\n'
+                      '\treturn mode;\n'
+                      '}',
+ 'readLinuxGpuMode': 'function readLinuxGpuMode(userDataPath, server, movedForSoftwareRendering) {\n'
+                     '\tconst linux = process.platform === "linux" && !server;\n'
+                     '\treturn resolveLinuxGpuMode({\n'
+                     '\t\tplatform: process.platform,\n'
+                     '\t\tserver,\n'
+                     '\t\tdisableGpu: process.env.OPENBOT_DISABLE_GPU,\n'
+                     '\t\tchromiumMajor: chromiumMajorVersion(),\n'
+                     '\t\twindowPlatform: windowPlatform(),\n'
+                     '\t\tmovedForSoftwareRendering,\n'
+                     '\t\tcrash: linux ? readGpuFailure(join(userDataPath, GPU_CRASH_FILE)) : void 0,\n'
+                     '\t\tunfinishedStart: linux ? readUnfinishedStart(join(userDataPath, GPU_START_FILE)) : void 0,\n'
+                     '\t\trestartLoop: process.platform === "linux" && server ? readGpuFailure(join(userDataPath, '
+                     'GPU_RESTART_LOOP_FILE)) : void 0\n'
+                     '\t});\n'
+                     '}',
+ 'monitorGpu': 'function monitorGpu(userDataPath, mode, movedForSoftwareRendering) {\n'
+               '\tconst chromiumMajor = chromiumMajorVersion();\n'
+               '\tconst crashPath = join(userDataPath, GPU_CRASH_FILE);\n'
+               '\tif (mode.reason === "unfinished-start-retry") logger$7.warn("The previous start stopped before it '
+               'was confirmed, with no crash dump. The GPU gets one more start.");\n'
+               '\tconst startPath = join(userDataPath, GPU_START_FILE);\n'
+               '\twriteGpuFailure(startPath, chromiumMajor, { retried: mode.reason === "unfinished-start-retry" });\n'
+               '\tconst confirmStart = () => removeFile(startPath);\n'
+               '\tapp.whenReady().then(() => setTimeout(() => {\n'
+               '\t\tconfirmStart();\n'
+               '\t\tif (movedForSoftwareRendering) blameWaylandForOldCrash(crashPath, chromiumMajor);\n'
+               '\t}, STARTUP_GRACE_MS));\n'
+               '\tapp.once("before-quit", confirmStart);\n'
+               '\tlet stopping = false;\n'
+               '\tconst stop = () => {\n'
+               '\t\tstopping = true;\n'
+               '\t};\n'
+               '\tapp.once("before-quit", stop);\n'
+               '\tapp.whenReady().then(() => powerMonitor.on("shutdown", stop));\n'
+               '\tapp.on("child-process-gone", (_, details) => {\n'
+               '\t\tif (stopping || !isGpuFailure(details)) return;\n'
+               '\t\tlogger$7.warn(`GPU failure: ${details.reason} (exit code ${details.exitCode}).`);\n'
+               '\t\trecordGpuCrash(crashPath, chromiumMajor);\n'
+               '\t});\n'
+               '}',
+ 'startGpuProcessOnSwiftShader': 'function startGpuProcessOnSwiftShader(ownsInstance, restartLoopPath) {\n'
+                                 '\tapp.commandLine.appendSwitch("disable-gpu-compositing");\n'
+                                 '\tapp.commandLine.appendSwitch("use-gl", "angle");\n'
+                                 '\tapp.commandLine.appendSwitch("use-angle", "swiftshader-webgl");\n'
+                                 '\tapp.commandLine.appendSwitch("disable-gpu-process-crash-limit");\n'
+                                 '\tif (ownsInstance) quitOnGpuRestartLoop(() => writeGpuFailure(restartLoopPath, '
+                                 'chromiumMajorVersion()));\n'
+                                 '}',
+ 'quitOnGpuRestartLoop': 'function quitOnGpuRestartLoop(recordLoop) {\n'
+                         '\tconst exits = [];\n'
+                         '\tlet quitting = false;\n'
+                         '\tapp.once("before-quit", () => {\n'
+                         '\t\tquitting = true;\n'
+                         '\t});\n'
+                         '\tapp.on("child-process-gone", (_event, details) => {\n'
+                         '\t\tif (quitting || details.type !== "GPU" || details.reason === "clean-exit") return;\n'
+                         '\t\tif (details.reason === "abnormal-exit" && details.exitCode === GPU_EXIT_ON_CONTEXT_LOST) '
+                         'return;\n'
+                         '\t\tconst now = performance.now();\n'
+                         '\t\twhile (exits.length > 0 && now - (exits[0] ?? now) >= GPU_RESTART_LOOP_WINDOW_MS) '
+                         'exits.shift();\n'
+                         '\t\texits.push(now);\n'
+                         '\t\tif (exits.length < GPU_RESTART_LOOP_LIMIT) {\n'
+                         '\t\t\tlogger$7.warn(`The GPU process stopped (${details.reason}, exit code '
+                         '${details.exitCode}). It starts again.`);\n'
+                         '\t\t\treturn;\n'
+                         '\t\t}\n'
+                         '\t\tquitting = true;\n'
+                         '\t\tlogger$7.error(`The GPU process stopped ${GPU_RESTART_LOOP_LIMIT} times in '
+                         '${GPU_RESTART_LOOP_WINDOW_MS / 1e3} s, so OpenBot quits.`);\n'
+                         '\t\trecordLoop?.();\n'
+                         '\t\tapp.quit();\n'
+                         '\t});\n'
+                         '}',
+ 'accelerationByReason': 'var accelerationByReason = {\n'
+                         '\tdefault: true,\n'
+                         '\tserver: true,\n'
+                         '\t"not-linux": true,\n'
+                         '\t"environment-on": true,\n'
+                         '\t"environment-off": false,\n'
+                         '\t"unfinished-start": false,\n'
+                         '\t"unfinished-start-retry": true,\n'
+                         '\t"gpu-process-crash": false,\n'
+                         '\t"wayland-gpu-process-crash": true,\n'
+                         '\t"server-gpu-restart-loop": false\n'
+                         '};',
+ 'windowPlatform': 'function windowPlatform() {\n\treturn usesX11Windows() ? "x11" : "wayland";\n}',
+ 'recordGpuCrash': 'function recordGpuCrash(crashPath, chromiumMajor) {\n'
+                   '\tconst previous = readGpuFailure(crashPath);\n'
+                   '\tif (previous?.chromium === chromiumMajor && previous.platform === "x11") return;\n'
+                   '\twriteGpuFailure(crashPath, chromiumMajor, { platform: windowPlatform() });\n'
+                   '}',
+ 'blameWaylandForOldCrash': 'function blameWaylandForOldCrash(crashPath, chromiumMajor) {\n'
+                            '\tconst crash = readGpuFailure(crashPath);\n'
+                            '\tif (crash?.chromium !== chromiumMajor || crash.platform !== void 0) return;\n'
+                            '\twriteGpuFailure(crashPath, chromiumMajor, { platform: "wayland" });\n'
+                            '}',
+ 'readGpuFailure': 'function readGpuFailure(path) {\n'
+                   '\ttry {\n'
+                   '\t\tconst value = JSON.parse(readFileSync(path, "utf8"));\n'
+                   '\t\tif (isDynamicRecord$1(value) && value.version === GPU_RECORD_VERSION && '
+                   'isString$1(value.chromium)) {\n'
+                   '\t\t\tconst platform = value.platform === "wayland" || value.platform === "x11" ? value.platform : '
+                   'void 0;\n'
+                   '\t\t\treturn {\n'
+                   '\t\t\t\tchromium: value.chromium,\n'
+                   '\t\t\t\tretried: value.retried === true,\n'
+                   '\t\t\t\tplatform,\n'
+                   '\t\t\t\twrittenAt: statSync(path).mtimeMs\n'
+                   '\t\t\t};\n'
+                   '\t\t}\n'
+                   '\t} catch (error) {\n'
+                   '\t\tif (!(error instanceof SyntaxError) && !isMissingFileError(error)) logger$7.warn(`Cannot read '
+                   'GPU record ${path}:`, toLogValue(error));\n'
+                   '\t}\n'
+                   '}',
+ 'readUnfinishedStart': 'function readUnfinishedStart(path) {\n'
+                        '\tconst record = readGpuFailure(path);\n'
+                        '\tif (!record) return void 0;\n'
+                        '\tconst crashDumps = countCrashDumps(app.getPath("crashDumps"), record.writtenAt, '
+                        'Number.POSITIVE_INFINITY);\n'
+                        '\treturn {\n'
+                        '\t\t...record,\n'
+                        '\t\tcrashed: crashDumps > 0\n'
+                        '\t};\n'
+                        '}',
+ 'writeGpuFailure': 'function writeGpuFailure(path, chromiumMajor, { retried = false, platform } = {}) {\n'
+                    '\tupdateRecord(path, "write", () => {\n'
+                    '\t\tmkdirSync(dirname(path), {\n'
+                    '\t\t\tmode: 448,\n'
+                    '\t\t\trecursive: true\n'
+                    '\t\t});\n'
+                    '\t\twriteFileSync(path, JSON.stringify({\n'
+                    '\t\t\tversion: GPU_RECORD_VERSION,\n'
+                    '\t\t\tchromium: chromiumMajor,\n'
+                    '\t\t\t...retried ? { retried } : {},\n'
+                    '\t\t\t...platform ? { platform } : {}\n'
+                    '\t\t}));\n'
+                    '\t});\n'
+                    '}',
+ 'usesX11Windows': 'function usesX11Windows() {\n'
+                   '\treturn process.platform === "linux" && app.commandLine.getSwitchValue("ozone-platform") !== '
+                   '"wayland";\n'
+                   '}'}
+
 MAIN_BUNDLE = "out/main/index.js"
 SUPPORTED_ENTRY_POINTS = {"./out/main/index.js", "./out/main/start.js"}
 SERVER_BRANCH = '''if (input.server) return {
@@ -290,6 +491,8 @@ def function(text, name):
 def patch_main(text):
     resolver = function(text, "resolveLinuxGpuMode")
     normalized = lambda value: re.sub(r"\s+", "", value)
+    if normalized(resolver) == normalized(EXPECTED_WAYLAND_POLICY["resolveLinuxGpuMode"]):
+        return patch_wayland_policy(text)
     if normalized(resolver) == normalized(EXPECTED_RESTART_LOOP_POLICY["resolveLinuxGpuMode"]):
         return patch_restart_loop_policy(text)
     if normalized(resolver) == normalized(EXPECTED_REFACTORED_POLICY["resolveLinuxGpuMode"]):
@@ -448,6 +651,48 @@ def patch_restart_loop_policy(text):
     return prefix + text.replace(resolver, resolver_patched, 1).replace(read_mode, read_patched, 1).replace(configure, configure_patched, 1)
 
 
+def extract_wayland_policy(text):
+    result = {name: function(text, name) for name in EXPECTED_WAYLAND_POLICY
+              if name != "accelerationByReason"}
+    table = re.findall(r"(?m)^var accelerationByReason = \{\n.*?^\};", text, re.S | re.M)
+    if len(table) != 1:
+        raise ValueError("GPU reason map changed; upstream requires review")
+    result["accelerationByReason"] = table[0]
+    return result
+
+
+def patch_wayland_policy(text):
+    actual = extract_wayland_policy(text)
+    normalize = lambda value: re.sub(r"\s+", "", value)
+    if any(normalize(actual[name]) != normalize(expected)
+           for name, expected in EXPECTED_WAYLAND_POLICY.items()):
+        raise ValueError("Wayland GPU policy changed; upstream requires review")
+    if "configureOpenBotServerGraphics" in text:
+        raise ValueError("Refusing an already patched application")
+    resolver = actual["resolveLinuxGpuMode"]
+    read_mode = actual["readLinuxGpuMode"]
+    configure = actual["configureLinuxGpu"]
+    # Preserve the new server restart-loop marker and upstream software mode.
+    # For opted-in servers only, consult the existing crash and startup guards.
+    # The container uses X11 with no desktop Wayland-to-XWayland restart path:
+    # any current server crash record stays fail-closed, regardless of platform.
+    # Desktop Wayland recovery is kept unchanged.
+    resolver_patched = resolver.replace(
+        'if (server) return gpuMode(restartLoop?.chromium === chromiumMajor ? "server-gpu-restart-loop" : "server");',
+        'if (server && restartLoop?.chromium === chromiumMajor) return gpuMode("server-gpu-restart-loop");\n'
+        '  if (server && process.env.OPENBOT_SERVER_GPU !== "1") return gpuMode("server");\n'
+        '  if (server && input.crash?.chromium === chromiumMajor) return gpuMode("gpu-process-crash");', 1)
+    read_patched = read_mode.replace('process.platform === "linux" && !server;',
+        'process.platform === "linux" && (!server || process.env.OPENBOT_SERVER_GPU === "1");', 1)
+    marker = 'if (process.platform !== "linux") return mode;'
+    configure_patched = configure.replace(marker, marker + "\n  configureOpenBotServerGraphics(app, { userDataPath, server, ownsInstance, movedForSoftwareRendering }, mode);", 1)
+    configure_patched = configure_patched.replace(
+        'if (mode.reason !== "environment-off" && mode.reason !== "server-gpu-restart-loop")',
+        'if (mode.reason !== "environment-off" && mode.reason !== "server-gpu-restart-loop" && !(server && process.env.OPENBOT_SERVER_GPU === "1" && mode.hardwareAcceleration))', 1)
+    prefix = 'import { configureOpenBotServerGraphics } from "/usr/local/lib/openbot-graphics/runtime.mjs";\n'
+    return prefix + text.replace(resolver, resolver_patched, 1).replace(read_mode, read_patched, 1).replace(configure, configure_patched, 1)
+
+
 def read_archive(path):
     stream = path.open("rb")
     first = stream.read(16)
@@ -525,7 +770,14 @@ def main():
             if "startGpuProcessOnSwiftShader(" in policy["configureLinuxGpu"]:
                 policy["startGpuProcessOnSwiftShader"] = function(patched_text, "startGpuProcessOnSwiftShader")
         if "server-gpu-restart-loop" in policy["resolveLinuxGpuMode"]:
-            reviewed = extract_restart_loop_policy(patched_text)
+            if "wayland-gpu-process-crash" in policy["resolveLinuxGpuMode"]:
+                reviewed = extract_wayland_policy(patched_text)
+                # The isolated harness stubs OS/filesystem functions; retain actual
+                # recordGpuCrash and blameWaylandForOldCrash for policy checks.
+                for name in ("windowPlatform", "readGpuFailure", "readUnfinishedStart", "writeGpuFailure", "usesX11Windows"):
+                    reviewed.pop(name)
+            else:
+                reviewed = extract_restart_loop_policy(patched_text)
             reviewed.pop("quitOnGpuRestartLoop")  # VM harness supplies an instrumented stub.
             policy.update(reviewed)
         elif "gpuMode(" in policy["resolveLinuxGpuMode"]:

@@ -70,6 +70,20 @@ class PatchTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 patch.patch_main(original.replace(fixture, fixture.replace("{", "{/*drift*/", 1), 1))
 
+    def test_wayland_policy_guard(self):
+        original = "\n".join(patch.EXPECTED_WAYLAND_POLICY.values())
+        updated = patch.patch_main(original)
+        self.assertIn('if (server && input.crash?.chromium === chromiumMajor) return gpuMode("gpu-process-crash");', updated)
+        self.assertIn('if (server && restartLoop?.chromium === chromiumMajor)', updated)
+        self.assertIn('(!server || process.env.OPENBOT_SERVER_GPU === "1")', updated)
+        for name in ("recordGpuCrash", "blameWaylandForOldCrash", "quitOnGpuRestartLoop", "accelerationByReason", "monitorGpu"):
+            self.assertIn(patch.EXPECTED_WAYLAND_POLICY[name], updated)
+        with self.assertRaises(ValueError):
+            patch.patch_main(updated)
+        for name, fixture in patch.EXPECTED_WAYLAND_POLICY.items():
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                patch.patch_main(original.replace(fixture, fixture.replace("{", "{/*drift*/", 1), 1))
+
     def test_archive_round_trip_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
