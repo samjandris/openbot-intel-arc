@@ -40,6 +40,64 @@ class PatchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             patch.patch_main(original.replace('writeGpuFailure(crashPath, chromiumMajor);', ''))
 
+    def test_refactored_policy_guard(self):
+        original = "\n".join(patch.EXPECTED_REFACTORED_POLICY.values())
+        updated = patch.patch_main(original)
+        self.assertIn('if (server && process.env.OPENBOT_SERVER_GPU !== "1")', updated)
+        self.assertIn('configureOpenBotServerGraphics(app, { userDataPath, server, ownsInstance, startConfirmMs }, mode);', updated)
+        self.assertIn(patch.EXPECTED_REFACTORED_POLICY["monitorGpu"], updated)
+        self.assertIn(patch.EXPECTED_REFACTORED_POLICY["accelerationByReason"], updated)
+        with self.assertRaises(ValueError):
+            patch.patch_main(updated)
+        # Changes to each reviewed part must fail closed, including the separate map and monitor.
+        for name, fixture in patch.EXPECTED_REFACTORED_POLICY.items():
+            mutated = original.replace(fixture, fixture.replace("server", "serverDrift", 1), 1)
+            if mutated == original:
+                mutated = original.replace(fixture, fixture.replace("return", "throw", 1), 1)
+            if mutated == original:
+                mutated = original.replace(fixture, fixture.replace("app.", "other.", 1), 1)
+            self.assertNotEqual(mutated, original, name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                patch.patch_main(mutated)
+
+    def test_restart_loop_policy_guard(self):
+        original = "\n".join(patch.EXPECTED_RESTART_LOOP_POLICY.values())
+        updated = patch.patch_main(original)
+        self.assertIn('if (server && restartLoop?.chromium === chromiumMajor)', updated)
+        self.assertIn('(!server || process.env.OPENBOT_SERVER_GPU === "1")', updated)
+        self.assertIn(patch.EXPECTED_RESTART_LOOP_POLICY["quitOnGpuRestartLoop"], updated)
+        for name, fixture in patch.EXPECTED_RESTART_LOOP_POLICY.items():
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                patch.patch_main(original.replace(fixture, fixture.replace("{", "{/*drift*/", 1), 1))
+
+    def test_wayland_policy_guard(self):
+        original = "\n".join(patch.EXPECTED_WAYLAND_POLICY.values())
+        updated = patch.patch_main(original)
+        self.assertIn('if (server && input.crash?.chromium === chromiumMajor) return gpuMode("gpu-process-crash");', updated)
+        self.assertIn('if (server && restartLoop?.chromium === chromiumMajor)', updated)
+        self.assertIn('(!server || process.env.OPENBOT_SERVER_GPU === "1")', updated)
+        for name in ("recordGpuCrash", "blameWaylandForOldCrash", "quitOnGpuRestartLoop", "accelerationByReason", "monitorGpu"):
+            self.assertIn(patch.EXPECTED_WAYLAND_POLICY[name], updated)
+        with self.assertRaises(ValueError):
+            patch.patch_main(updated)
+        for name, fixture in patch.EXPECTED_WAYLAND_POLICY.items():
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                patch.patch_main(original.replace(fixture, fixture.replace("{", "{/*drift*/", 1), 1))
+
+    def test_wayland_logger_renumbering_is_exact(self):
+        original = "\n".join(patch.EXPECTED_WAYLAND_POLICY.values())
+        variant = original.replace("logger$7", "logger$8")
+        self.assertNotEqual(variant, original)
+        updated = patch.patch_main(variant)
+        self.assertIn(patch.EXPECTED_WAYLAND_POLICY["monitorGpu"].replace("logger$7", "logger$8"), updated)
+        self.assertIn('if (server && restartLoop?.chromium === chromiumMajor)', updated)
+        for changed in (variant.replace("logger$8", "logger$9"),
+                        variant.replace("logger$8", "logger$7", 1),
+                        variant.replace('return gpuMode("gpu-process-crash")', 'return gpuMode("default")', 1)):
+            self.assertNotEqual(changed, variant)
+            with self.assertRaises(ValueError):
+                patch.patch_main(changed)
+
     def test_archive_round_trip_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -78,3 +136,4 @@ class PatchTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
