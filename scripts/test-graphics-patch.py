@@ -84,6 +84,20 @@ class PatchTest(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 patch.patch_main(original.replace(fixture, fixture.replace("{", "{/*drift*/", 1), 1))
 
+    def test_wayland_logger_renumbering_is_exact(self):
+        original = "\n".join(patch.EXPECTED_WAYLAND_POLICY.values())
+        variant = original.replace("logger$7", "logger$8")
+        self.assertNotEqual(variant, original)
+        updated = patch.patch_main(variant)
+        self.assertIn(patch.EXPECTED_WAYLAND_POLICY["monitorGpu"].replace("logger$7", "logger$8"), updated)
+        self.assertIn('if (server && restartLoop?.chromium === chromiumMajor)', updated)
+        for changed in (variant.replace("logger$8", "logger$9"),
+                        variant.replace("logger$8", "logger$7", 1),
+                        variant.replace('return gpuMode("gpu-process-crash")', 'return gpuMode("default")', 1)):
+            self.assertNotEqual(changed, variant)
+            with self.assertRaises(ValueError):
+                patch.patch_main(changed)
+
     def test_archive_round_trip_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -122,3 +136,4 @@ class PatchTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

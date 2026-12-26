@@ -664,8 +664,11 @@ def extract_wayland_policy(text):
 def patch_wayland_policy(text):
     actual = extract_wayland_policy(text)
     normalize = lambda value: re.sub(r"\s+", "", value)
-    if any(normalize(actual[name]) != normalize(expected)
-           for name, expected in EXPECTED_WAYLAND_POLICY.items()):
+    # 0.96.5's released bundle renumbers the logging binding from $7 to $8.
+    # Accept only the two reviewed whole-policy variants; all other drift fails closed.
+    if not any(all(normalize(actual[name]) == normalize(expected.replace("logger$7", logger))
+                   for name, expected in EXPECTED_WAYLAND_POLICY.items())
+               for logger in ("logger$7", "logger$8")):
         raise ValueError("Wayland GPU policy changed; upstream requires review")
     if "configureOpenBotServerGraphics" in text:
         raise ValueError("Refusing an already patched application")
@@ -788,3 +791,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

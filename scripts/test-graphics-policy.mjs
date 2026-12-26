@@ -21,7 +21,7 @@ function mode({ window = "x11", movedForSoftwareRendering = false, optIn, disabl
     join: (...parts) => parts.join('/'), GPU_START_FILE: 'gpu-start.json', GPU_CRASH_FILE: 'gpu-crash.json', GPU_RESTART_LOOP_FILE: 'gpu-restart-loop.json',
     chromiumMajorVersion: () => '152', windowPlatform: () => window,
     quitOnGpuRestartLoop: () => loopGuard++,
-    STARTUP_GRACE_MS: 30000, logger$7: { warn: () => {} },
+    STARTUP_GRACE_MS: 30000, logger$7: { warn: () => {} }, logger$8: { warn: () => {} },
     writeGpuFailure: (...args) => writes.push(args), removeFile: () => {},
     isGpuFailure: details => details.type === 'GPU' && details.reason === 'crashed',
     readGpuFailure: path => path.endsWith('gpu-crash.json') ? crash : path.endsWith('gpu-restart-loop.json') ? restartLoop : unfinished,
@@ -108,3 +108,4 @@ if (waylandAware) {
   check({ server: false, crash: { chromium: '152', platform: 'x11' }, window: 'x11' }, false, 'gpu-process-crash', 1);
 }
 console.log('PASS: packaged GPU policy preserves opt-out, crash/unfinished-start fallback and upstream behavior without opt-in.');
+
