@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch as mock_patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("patch", Path(__file__).with_name("patch-graphics.py"))
@@ -97,6 +98,40 @@ class PatchTest(unittest.TestCase):
             self.assertNotEqual(changed, variant)
             with self.assertRaises(ValueError):
                 patch.patch_main(changed)
+
+    def test_split_wayland_policy_requires_verified_external_helper(self):
+        helper = patch.EXPECTED_WAYLAND_POLICY["usesX11Windows"]
+        variant = "\n".join(v for k, v in patch.EXPECTED_WAYLAND_POLICY.items() if k != "usesX11Windows")
+        variant = variant.replace("logger$7", "logger$8").replace("isDynamicRecord$1", "isDynamicRecord").replace("isString$1", "isString")
+        with self.assertRaises(ValueError):
+            patch.patch_main(variant)
+        updated = patch.patch_main(variant, helper)
+        self.assertIn('if (server && restartLoop?.chromium === chromiumMajor)', updated)
+        self.assertIn('if (server && input.crash?.chromium === chromiumMajor)', updated)
+        for bad in (variant.replace("logger$8", "logger$9"),
+                    variant.replace("isDynamicRecord(value)", "true"),
+                    variant + "\n" + helper):
+            with self.assertRaises(ValueError):
+                patch.patch_main(bad, helper)
+        with self.assertRaises(ValueError):
+            patch.patch_main(variant, helper.replace('!== "wayland"', '=== "wayland"'))
+
+        # Exercise the exact-release gate with synthetic chunks; do not bundle
+        # the real proprietary application or any downloaded artifacts in git.
+        original = variant.encode()
+        chunks = {"out/main/system-hour-cycle-D26CXRNG.js": helper.encode(),
+                  "out/main/ipc-DBtLhJy-.js": b"type guard fixture"}
+        digests = {name: hashlib.sha256(data).hexdigest() for name, data in chunks.items()}
+        with mock_patch.object(patch, "SPLIT_WAYLAND_MAIN", hashlib.sha256(original).hexdigest()), \
+                mock_patch.object(patch, "SPLIT_WAYLAND_CHUNKS", digests), \
+                mock_patch.object(patch, "entry", side_effect=lambda h, n: n), \
+                mock_patch.object(patch, "read_entry", side_effect=lambda s, o, n: chunks[n]):
+            self.assertEqual(patch.reviewed_split_x11(None, None, 0, original, "0.96.7"), helper)
+            self.assertIsNone(patch.reviewed_split_x11(None, None, 0, original, "0.96.8"))
+            self.assertIsNone(patch.reviewed_split_x11(None, None, 0, original + b"drift", "0.96.7"))
+            chunks["out/main/ipc-DBtLhJy-.js"] += b"drift"
+            with self.assertRaises(ValueError):
+                patch.reviewed_split_x11(None, None, 0, original, "0.96.7")
 
     def test_archive_round_trip_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as directory:

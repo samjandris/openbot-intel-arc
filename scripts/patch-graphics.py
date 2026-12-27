@@ -488,11 +488,11 @@ def function(text, name):
     return found[0]
 
 
-def patch_main(text):
+def patch_main(text, split_x11=None):
     resolver = function(text, "resolveLinuxGpuMode")
     normalized = lambda value: re.sub(r"\s+", "", value)
     if normalized(resolver) == normalized(EXPECTED_WAYLAND_POLICY["resolveLinuxGpuMode"]):
-        return patch_wayland_policy(text)
+        return patch_wayland_policy(text, split_x11)
     if normalized(resolver) == normalized(EXPECTED_RESTART_LOOP_POLICY["resolveLinuxGpuMode"]):
         return patch_restart_loop_policy(text)
     if normalized(resolver) == normalized(EXPECTED_REFACTORED_POLICY["resolveLinuxGpuMode"]):
@@ -651,9 +651,13 @@ def patch_restart_loop_policy(text):
     return prefix + text.replace(resolver, resolver_patched, 1).replace(read_mode, read_patched, 1).replace(configure, configure_patched, 1)
 
 
-def extract_wayland_policy(text):
+def extract_wayland_policy(text, split_x11=None):
     result = {name: function(text, name) for name in EXPECTED_WAYLAND_POLICY
-              if name != "accelerationByReason"}
+              if name != "accelerationByReason" and not (split_x11 is not None and name == "usesX11Windows")}
+    if split_x11 is not None:
+        if re.search(r"(?m)^function usesX11Windows\(", text):
+            raise ValueError("Unexpected duplicate X11 helper")
+        result["usesX11Windows"] = split_x11
     table = re.findall(r"(?m)^var accelerationByReason = \{\n.*?^\};", text, re.S | re.M)
     if len(table) != 1:
         raise ValueError("GPU reason map changed; upstream requires review")
@@ -661,14 +665,20 @@ def extract_wayland_policy(text):
     return result
 
 
-def patch_wayland_policy(text):
-    actual = extract_wayland_policy(text)
+def patch_wayland_policy(text, split_x11=None):
+    actual = extract_wayland_policy(text, split_x11)
     normalize = lambda value: re.sub(r"\s+", "", value)
     # 0.96.5's released bundle renumbers the logging binding from $7 to $8.
     # Accept only the two reviewed whole-policy variants; all other drift fails closed.
-    if not any(all(normalize(actual[name]) == normalize(expected.replace("logger$7", logger))
+    def expected_variant(expected, logger):
+        expected = expected.replace("logger$7", logger)
+        if split_x11 is not None:
+            # 0.96.7 imports these unchanged type guards from the pinned IPC chunk.
+            expected = expected.replace("isDynamicRecord$1", "isDynamicRecord").replace("isString$1", "isString")
+        return expected
+    if not any(all(normalize(actual[name]) == normalize(expected_variant(expected, logger))
                    for name, expected in EXPECTED_WAYLAND_POLICY.items())
-               for logger in ("logger$7", "logger$8")):
+               for logger in (("logger$8",) if split_x11 is not None else ("logger$7", "logger$8"))):
         raise ValueError("Wayland GPU policy changed; upstream requires review")
     if "configureOpenBotServerGraphics" in text:
         raise ValueError("Refusing an already patched application")
@@ -726,6 +736,28 @@ def read_entry(stream, start, info):
     return data
 
 
+# Exact 0.96.7 released Linux bundle: bundling moved usesX11Windows and the
+# type guards to imported chunks. Source functions are unchanged from 0.96.5.
+# Refuse any drift in the main bundle or its reviewed imported dependencies.
+SPLIT_WAYLAND_MAIN = "112dd72e7080ddb95403a55d4517faf9476c60d585e675720a66efdd23a6b4f9"
+SPLIT_WAYLAND_CHUNKS = {
+    "out/main/system-hour-cycle-D26CXRNG.js": "6a8ca41b9ac05f2bf5382d5d9769dc3e199eb1169f36dbec16e3dc5eab2b695d",
+    "out/main/ipc-DBtLhJy-.js": "093ae0affbffcf89f7959035ec7d498a0629aaff484d7b322c1c238e74829856",
+}
+
+
+def reviewed_split_x11(stream, header, start, original, version):
+    if version != "0.96.7" or hashlib.sha256(original).hexdigest() != SPLIT_WAYLAND_MAIN:
+        return None
+    chunks = {}
+    for name, digest in SPLIT_WAYLAND_CHUNKS.items():
+        data = read_entry(stream, start, entry(header, name))
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError("Split Wayland dependency changed; upstream requires review")
+        chunks[name] = data.decode()
+    return function(chunks["out/main/system-hour-cycle-D26CXRNG.js"], "usesX11Windows")
+
+
 def main():
     source, output = map(Path, sys.argv[1:3])
     stream, header, start = read_archive(source)
@@ -739,7 +771,8 @@ def main():
             raise ValueError("Unexpected application bootstrap; upstream requires review")
     info = entry(header, MAIN_BUNDLE)
     original = read_entry(stream, start, info)
-    patched = patch_main(original.decode()).encode()
+    split_x11 = reviewed_split_x11(stream, header, start, original, package["version"])
+    patched = patch_main(original.decode(), split_x11).encode()
     block_size = info["integrity"]["blockSize"]
     if not isinstance(block_size, int) or not 0 < block_size <= 16 * 1024 * 1024:
         raise ValueError("Unexpected ASAR integrity block size")
@@ -774,7 +807,7 @@ def main():
                 policy["startGpuProcessOnSwiftShader"] = function(patched_text, "startGpuProcessOnSwiftShader")
         if "server-gpu-restart-loop" in policy["resolveLinuxGpuMode"]:
             if "wayland-gpu-process-crash" in policy["resolveLinuxGpuMode"]:
-                reviewed = extract_wayland_policy(patched_text)
+                reviewed = extract_wayland_policy(patched_text, split_x11)
                 # The isolated harness stubs OS/filesystem functions; retain actual
                 # recordGpuCrash and blameWaylandForOldCrash for policy checks.
                 for name in ("windowPlatform", "readGpuFailure", "readUnfinishedStart", "writeGpuFailure", "usesX11Windows"):
