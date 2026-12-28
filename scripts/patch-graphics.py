@@ -746,16 +746,32 @@ SPLIT_WAYLAND_CHUNKS = {
 }
 
 
+# 0.96.9 uses the same reviewed policy but moves the X11 helper to a
+# different chunk. Pin the released amd64 main and both direct dependencies.
+SPLIT_WAYLAND_0969_MAIN = "a828396b47a928792d310edf88f4ebe67b9784703bf180455183fe4018bca151"
+SPLIT_WAYLAND_0969_CHUNKS = {
+    "out/main/relayed-messaging-installs-CW__wFU3.js": "225c837b1fd0a57f29ad86f3f9aa3b352448c1dcde1c818bfe4004cd8c43e109",
+    "out/main/ipc-CLJqQXrU.js": "64dac7fc2a8b91cb1d2c707755c3c5a24f063066c0d2f65df419b7b22e5329ba",
+}
+
+
 def reviewed_split_x11(stream, header, start, original, version):
-    if version != "0.96.7" or hashlib.sha256(original).hexdigest() != SPLIT_WAYLAND_MAIN:
+    releases = {
+        "0.96.7": (SPLIT_WAYLAND_MAIN, SPLIT_WAYLAND_CHUNKS, "out/main/system-hour-cycle-D26CXRNG.js"),
+        "0.96.9": (SPLIT_WAYLAND_0969_MAIN, SPLIT_WAYLAND_0969_CHUNKS, "out/main/relayed-messaging-installs-CW__wFU3.js"),
+    }
+    if version not in releases:
+        return None
+    main_digest, chunk_digests, helper = releases[version]
+    if hashlib.sha256(original).hexdigest() != main_digest:
         return None
     chunks = {}
-    for name, digest in SPLIT_WAYLAND_CHUNKS.items():
+    for name, digest in chunk_digests.items():
         data = read_entry(stream, start, entry(header, name))
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("Split Wayland dependency changed; upstream requires review")
         chunks[name] = data.decode()
-    return function(chunks["out/main/system-hour-cycle-D26CXRNG.js"], "usesX11Windows")
+    return function(chunks[helper], "usesX11Windows")
 
 
 def main():
