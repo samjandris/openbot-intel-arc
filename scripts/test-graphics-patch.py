@@ -153,6 +153,26 @@ class PatchTest(unittest.TestCase):
                     patch.reviewed_split_x11(None, None, 0, original, "0.96.9")
                 chunks[name] = saved
 
+    def test_split_wayland_0970_requires_exact_main_and_both_chunks(self):
+        helper = patch.EXPECTED_WAYLAND_POLICY["usesX11Windows"]
+        original = b"synthetic 0.97.0 main"
+        chunks = {"out/main/relayed-messaging-installs-B4GvTl3f.js": helper.encode(),
+                  "out/main/ipc-CHFQQKJN.js": b"type guard fixture"}
+        digests = {name: hashlib.sha256(data).hexdigest() for name, data in chunks.items()}
+        with mock_patch.object(patch, "SPLIT_WAYLAND_0970_MAIN", hashlib.sha256(original).hexdigest()), \
+                mock_patch.object(patch, "SPLIT_WAYLAND_0970_CHUNKS", digests), \
+                mock_patch.object(patch, "entry", side_effect=lambda h, n: n), \
+                mock_patch.object(patch, "read_entry", side_effect=lambda s, o, n: chunks[n]):
+            self.assertEqual(patch.reviewed_split_x11(None, None, 0, original, "0.97.0"), helper)
+            self.assertIsNone(patch.reviewed_split_x11(None, None, 0, original, "0.97.1"))
+            self.assertIsNone(patch.reviewed_split_x11(None, None, 0, original + b"drift", "0.97.0"))
+            for name in chunks:
+                saved = chunks[name]
+                chunks[name] += b"drift"
+                with self.assertRaises(ValueError):
+                    patch.reviewed_split_x11(None, None, 0, original, "0.97.0")
+                chunks[name] = saved
+
     def test_archive_round_trip_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

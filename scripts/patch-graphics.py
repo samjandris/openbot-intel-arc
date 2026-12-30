@@ -755,10 +755,19 @@ SPLIT_WAYLAND_0969_CHUNKS = {
 }
 
 
+# Exact 0.97.0 Linux build: the same reviewed GPU policy and direct guards.
+SPLIT_WAYLAND_0970_MAIN = "1da6eb949c652c99744c7a0d9844301a5c32c20a550090fcd8a88ee331c8c4a7"
+SPLIT_WAYLAND_0970_CHUNKS = {
+    "out/main/relayed-messaging-installs-B4GvTl3f.js": "df29d1d79dddcce82e837a1014e6ad2f2e97e0d375cdcf9b94aea4d2d995c37f",
+    "out/main/ipc-CHFQQKJN.js": "8ebf4efb7f3250a75d931d5f9bed00dee6cc570d7c08b03c984e9ad62c2311e9",
+}
+
+
 def reviewed_split_x11(stream, header, start, original, version):
     releases = {
         "0.96.7": (SPLIT_WAYLAND_MAIN, SPLIT_WAYLAND_CHUNKS, "out/main/system-hour-cycle-D26CXRNG.js"),
         "0.96.9": (SPLIT_WAYLAND_0969_MAIN, SPLIT_WAYLAND_0969_CHUNKS, "out/main/relayed-messaging-installs-CW__wFU3.js"),
+        "0.97.0": (SPLIT_WAYLAND_0970_MAIN, SPLIT_WAYLAND_0970_CHUNKS, "out/main/relayed-messaging-installs-B4GvTl3f.js"),
     }
     if version not in releases:
         return None
