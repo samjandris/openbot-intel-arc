@@ -1,25 +1,20 @@
-# OpenBot with Intel Arc video encoding
+# OpenBot with Intel Arc A380 graphics and video encoding
 
-A small image derived from `ghcr.io/nightly-labs/openbot`, adding Ubuntu FFmpeg,
-`vainfo`, Intel's full-feature iHD media driver, and explicit video helpers.
-GitHub Actions builds it; Unraid only pulls it.
+This compatibility branch tests OpenBot **0.98.1** on an isolated GitHub runner.
+It builds from the reviewed official amd64 image and exercises the packaged GPU
+policy, Intel media setup and a simulated browser fixture. It never publishes a
+candidate or updates `:unraid`. See [validation](validation/RESULTS.md) for
+evidence, limitations and the next release review procedure.
 
-The first image uses OpenBot **0.52.1**. CI resolves each official version to a
-digest, preserves its nonroot user and entrypoint, validates the software, then
-publishes an immutable version/run tag. Unraid follows the separately promoted `unraid` tag:
-
-```text
-ghcr.io/samjandris/openbot-intel-arc:unraid
-ghcr.io/samjandris/openbot-intel-arc:0.81.3-graphics.1-RUN_ID-RUN_ATTEMPT
-```
-
-Only agent video-processing commands select hardware encoding. Electron/browser
-rendering, virtual displays, remote-desktop encoding, and inference are outside
-this extension's scope. The upstream sandbox and security options stay enabled.
+The extension adds Ubuntu FFmpeg, `vainfo`, Intel's full-feature iHD media driver
+and explicit video helpers. The image also opts the X11 server into A380 browser
+graphics. Setting `OPENBOT_SERVER_GPU=0` restores upstream server graphics policy.
+Video helpers select iHD only for their own processes. Neither the virtual display
+servers nor remote-desktop encoding or inference are accelerated by this patch.
 
 ## Video commands
 
-Run as OpenBot's configured UID/GID 1000:1000 with the render device's numeric
+On Unraid, run as OpenBot's configured UID/GID 1000:1000 with the render device's numeric
 supplementary group. The tested deployment maps only `/dev/dri/renderD128` for
 PCI `0000:2b:00.0` (Intel A380 `8086:56a5`) with group `18`; recheck these values
 before deploying to a different host or after hardware changes.
@@ -38,41 +33,30 @@ render node for the encode helper.
 
 ## Updates
 
-Non-scheduled builds use `upstream-version.txt` (0.81.3) unless a version is specified. After initial
-hardware validation, set repository variable `TRACK_UPSTREAM_STABLE=true`.
-Scheduled and subsequent builds then select the latest non-draft, non-prerelease
-OpenBot release. Daily checks rebuild the derived image with current Ubuntu media
-packages. A failed build or software check cannot move the rolling tag. Each
-successful run retains an immutable version/run tag and records its digest in
-the Actions summary.
-
-GitHub-hosted runners do **not** have an A380. CI checks installation, inherited
-nonroot/entrypoint behavior, helper syntax and configuration transforms; the
-actual VA-API initialization and encode test must run on Unraid. Future automatic
-versions receive software checks, not advance hardware certification.
-
-Actions uses its ephemeral `GITHUB_TOKEN` with `contents:read` and
-`packages:write`. Public GHCR pulls need no persistent registry token on Unraid.
-Keep the package public for the credential-free update path.
-
-See [deployment and rollback](DEPLOYMENT.md) and [validation status](validation/RESULTS.md).
+Use [the review procedure](validation/RESULTS.md) on each new upstream release.
+Keep the isolated workflow commit separate from changes intended for the release
+branch. The release workflow can publish immutable candidates. Only a separately
+approved digest promotion can move the rolling tag. Unraid pulls images and
+never builds them. See [deployment and rollback](DEPLOYMENT.md).
 
 ## Source boundary
 
-The image context is assembled from exactly four explicit source files:
-`Dockerfile`, `.dockerignore`, `scripts/gpu-test.sh`, and `scripts/video-encode.sh`.
+The image context includes only `Dockerfile`, `.dockerignore`, the two video
+helpers, `patch-graphics.py`, `gpu_recovery.py` and `graphics-runtime.mjs`.
 The additional `.dockerignore` allowlist provides a second boundary. Git has an
 explicit source allowlist. No appdata, inspect snapshots, credentials, keyrings,
 browser profiles, backups, or deployment logs belong in this repository.
 
-References: [official OpenBot 0.52.1 Docker documentation](https://github.com/nightly-labs/openbot/blob/v0.52.1/docs/docker.md),
-[Intel media driver](https://github.com/intel/media-driver),
+See the [official OpenBot source](https://github.com/nightly-labs/openbot/tree/1965d95f88ef7f734eebad4b3f8a8f84713027f1),
+[Intel media driver](https://github.com/intel/media-driver) and
 [GHCR authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
-# Browser graphics candidate
+
+## Browser graphics candidate
 
 The Linux image has an explicit `OPENBOT_SERVER_GPU=1` opt-in. The extension adjusts only the
-released server-mode input to the existing GPU policy. `OPENBOT_DISABLE_GPU=1`, GPU crash records
-and unfinished-start records still select software rendering. The patch fails the build when the
+server decision and mode setup in the released GPU policy. `OPENBOT_DISABLE_GPU=1`,
+a matching restart loop, an active GPU crash or a crashed/retried unfinished start
+selects software rendering. A clean interrupted start gets one retry. The patch fails the build when the
 upstream policy or expected configuration changes. It retains the original Electron binary, fuses,
 entrypoint and sandbox. No host driver, primary DRM device or Docker socket is needed.
 
@@ -83,12 +67,7 @@ workarounds and the sandbox stay in place. Hardware operation must be checked on
 software CI cannot certify it. Another or missing render device selects software rendering.
 
 Each opted-in startup writes a private GPU feature report in a newly created
-`/tmp/openbot-graphics-*/report.json`. The default `OPENBOT_GPU_SELF_TEST=1` runs a transient browser
+`/tmp/openbot-graphics-*/report.json`. With hardware selected, the default `OPENBOT_GPU_SELF_TEST=1` runs a transient browser
 fixture in an in-memory partition. It checks Intel rendering, GPU compositing, WebGL, text input,
 navigation, a green WebGL screenshot and CDP JPEG capture. It opens no remote debug port and reads
 no existing browser profile. Set it to `0` to skip the fixture. These reports and images must stay private.
-
-New builds publish immutable `VERSION-graphics.1-RUN-ATTEMPT` candidate tags. They do
-not move `:unraid`. After A380 hardware validation, the separate promotion workflow
-moves a reviewed digest to `:unraid` without rebuilding. Daily upstream stable-release
-checks continue. An incompatible patch fails closed and leaves deployment untouched.

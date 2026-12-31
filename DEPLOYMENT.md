@@ -123,3 +123,40 @@ If the Docker tab cannot restore the image, the host-side emergency command is
 It checks the pinned image against the saved image ID, restores the complete saved configuration,
 pins the managed template to that local image and retains the current data. It does not change
 global autostart or updater settings. Restore the public rolling tag separately before resuming it.
+
+## Acceptance gates for the 0.98.1 review
+
+The read-only compatibility job produces no deployable image. Keep the existing
+version in service until a release build is separately authorized and a specific
+immutable digest has passed the software checks. A new build can change OS packages.
+Record the exact digest being tested and never promote a rebuild in its place.
+
+Before an approved trial on Unraid, check the working digest, local rollback
+image ID and ability to retrieve that digest. Verify the stopped backup and a
+restore to a private scratch directory, including ownership, keyrings and hidden
+files. Preserve the template, seccomp profile and updater state. Prevent an
+automatic replacement during the trial. Never share the production data directory
+between instances or use a billable model call as a health check.
+
+Require all of the following on the target host.
+
+* Only the verified A380 render node (`8086:56a5`, `renderD128`), read/write,
+  with its actual numeric group. Recheck the PCI path. Keep UID/GID 1000:1000,
+  seccomp, user namespaces, no-new-privileges, 1 GiB shared memory and the
+  upstream entrypoint. Reject sandbox bypasses, remote debugging, extra devices,
+  privileged mode and host socket mounts. Check the effective GPU and renderer
+  process restrictions as well as the browser preferences.
+* Confirm iHD initialization and H.264 encode support. Require 60 decoded
+  1280×720 frames from the two-second VA-API encode, with no CPU substitution.
+* Require a fresh private browser report with status `pass`, Intel A380/DG2,
+  hardware GPU compositing and WebGL, a green capture, live JPEG frames, input
+  and navigation. Check sandbox, context isolation and web security enabled,
+  Node integration disabled. Reject software renderers, skipped reports,
+  restart loops or new crash markers. Check a clean restart past the 30-second
+  grace period and normal account, history and local server operation.
+* On failure stop the trial, leave the rolling tag alone and restore the verified
+  old image and template. If data migrated, keep the newer data separately and
+  restore the matching verified backup **before** starting the older binary.
+  The emergency image-only script starts the old image immediately and is
+  unsuitable in that case. Recheck service, data, device and sandbox before
+  resuming normal updates.
