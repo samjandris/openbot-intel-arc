@@ -104,15 +104,17 @@ identified on the target machine. Do not add a primary DRM device, privileged mo
    archives all of `/data`, compares the archive with the stopped source, tests gzip and verifies
    SHA256. The destination must be outside `/data`. Success deliberately leaves OpenBot stopped
    for immediate replacement. Failure attempts to restart the working container.
-6. Run the **Promote a reviewed image digest** workflow with the exact CI-tested digest. Do not rebuild
-   between review and promotion. In the Docker tab, force-update only `openbot`, then start it if
-   Unraid retained its stopped state. Verify the managed template still has all required options.
+6. Pin the existing `openbot` template to the exact immutable CI-tested candidate tag/digest, keeping
+   the rolling `:unraid` tag unchanged. Do not rebuild between review and hardware testing. In the
+   Docker tab, update only `openbot`, then start it if Unraid retained its stopped state. Verify the
+   running image digest and that the managed template still has all required options.
 7. Keep the new private graphics report and logs. Check existing account/configuration/history,
    GPU process security, exactly one running production-data user, and `openbot-gpu-test` hardware
    encode/ffprobe/decode output. Software CI does not replace this hardware test.
-8. After success, promote the verified digest. Future scheduled builds publish candidates only. On failure,
-   keep it false, promote the previous working digest back to `:unraid`, and restore the saved
-   repository/template through the Docker tab. Use the pinned local image if registry access fails.
+8. After successful A380 checks and verified rollback readiness, promote the verified digest with the
+   **Promote a reviewed image digest** workflow, then return the template to `:unraid` if desired.
+   Future scheduled builds publish candidates only. If the trial fails, leave `:unraid` unchanged,
+   restore the saved repository/template through the Docker tab, and use the pinned local image if registry access fails.
    Restore the data archive only if required; first preserve the current data directory separately.
 
 Reports, profiles, inspect output, keyrings and data backups must never enter Git or CI artifacts.
