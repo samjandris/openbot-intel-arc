@@ -9,6 +9,8 @@ import struct
 import sys
 from pathlib import Path
 
+import gpu_recovery
+
 EXPECTED_RESOLVER = '''function resolveLinuxGpuMode(input) {
   if (input.platform !== "linux") return { hardwareAcceleration: true, reason: "not-linux" };
   if (input.server) return { hardwareAcceleration: false, reason: "server" };
@@ -733,6 +735,10 @@ def read_entry(stream, start, info):
     integrity = info.get("integrity")
     if not integrity or integrity["algorithm"] != "SHA256" or hashlib.sha256(data).hexdigest() != integrity["hash"]:
         raise ValueError("Original application integrity check failed")
+    size = integrity["blockSize"]
+    if type(size) is not int or not 0 < size <= 16 * 1024 * 1024 or integrity["blocks"] != [
+            hashlib.sha256(data[i:i + size]).hexdigest() for i in range(0, len(data), size)]:
+        raise ValueError("ASAR integrity block check failed")
     return data
 
 
@@ -784,7 +790,8 @@ def reviewed_split_x11(stream, header, start, original, version):
 
 
 def main():
-    source, output = map(Path, sys.argv[1:3])
+    inspect = sys.argv[1] == "--inspect"
+    source = Path(sys.argv[2] if inspect else sys.argv[1])
     stream, header, start = read_archive(source)
     package = json.loads(read_entry(stream, start, entry(header, "package.json")))
     if package["name"] != "openbot" or package["main"] not in SUPPORTED_ENTRY_POINTS:
@@ -796,8 +803,28 @@ def main():
             raise ValueError("Unexpected application bootstrap; upstream requires review")
     info = entry(header, MAIN_BUNDLE)
     original = read_entry(stream, start, info)
-    split_x11 = reviewed_split_x11(stream, header, start, original, package["version"])
-    patched = patch_main(original.decode(), split_x11).encode()
+    version = package["version"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Expected a stable release version")
+    recovery = None
+    if tuple(map(int, version.split("."))) >= (0, 98, 0):
+        if package["main"] != "./out/main/start.js":
+            raise ValueError("Expected a reviewed application bootstrap")
+        with source.open("rb") as archive:
+            asar_digest = hashlib.file_digest(archive, "sha256").hexdigest()
+        text = original.decode()
+        module, helpers = gpu_recovery.review(version, asar_digest, text,
+            lambda name: read_entry(stream, start, entry(header, name)), function)
+        prefix = 'import { configureOpenBotServerGraphics } from "/usr/local/lib/openbot-graphics/runtime.mjs";\n'
+        patched = (prefix + gpu_recovery.replace_once(text, module, gpu_recovery.patch(module))).encode()
+        recovery = {"upstream": module, "helpers": helpers}
+    else:
+        split_x11 = reviewed_split_x11(stream, header, start, original, version)
+        patched = patch_main(original.decode(), split_x11).encode()
+    if inspect:
+        stream.close()
+        return
+    output = Path(sys.argv[2])
     block_size = info["integrity"]["blockSize"]
     if not isinstance(block_size, int) or not 0 < block_size <= 16 * 1024 * 1024:
         raise ValueError("Unexpected ASAR integrity block size")
@@ -819,9 +846,14 @@ def main():
     stream.close()
     os.chmod(output, 0o644)
     check, checked, base = read_archive(output)
-    assert read_entry(check, base, entry(checked, MAIN_BUNDLE)) == patched
+    actual = read_entry(check, base, entry(checked, MAIN_BUNDLE))
+    if actual != patched:
+        raise ValueError("Patched ASAR verification failed")
     check.close()
-    if len(sys.argv) > 3:
+    if len(sys.argv) > 3 and recovery:
+        recovery["patched"] = gpu_recovery.section(actual.decode())
+        Path(sys.argv[3]).write_text(json.dumps(recovery))
+    elif len(sys.argv) > 3:
         patched_text = patched.decode()
         policy = {name: function(patched_text, name) for name in ("resolveLinuxGpuMode", "configureLinuxGpu")}
         if package["main"] == "./out/main/start.js":

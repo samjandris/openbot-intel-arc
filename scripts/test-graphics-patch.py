@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Failure-path and ASAR round-trip checks. Never read a user profile."""
+import contextlib
 import hashlib
+import io
 import importlib.util
 import json
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch as mock_patch
@@ -173,6 +176,13 @@ class PatchTest(unittest.TestCase):
                     patch.reviewed_split_x11(None, None, 0, original, "0.97.0")
                 chunks[name] = saved
 
+    def test_integrity_blocks_fail_closed(self):
+        data = b"fixture"
+        info = {"offset": "0", "size": len(data), "integrity": {"algorithm": "SHA256",
+                "hash": hashlib.sha256(data).hexdigest(), "blockSize": 4, "blocks": ["wrong"]}}
+        with self.assertRaisesRegex(ValueError, "block check"):
+            patch.read_entry(io.BytesIO(data), 0, info)
+
     def test_archive_round_trip_preserves_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -209,6 +219,70 @@ class PatchTest(unittest.TestCase):
             stream.close()
 
 
-if __name__ == '__main__':
-    unittest.main()
+def check_release(source, output, policy_path):
+    """Cross-check the image's test code against the actual two archives."""
+    gpu = patch.gpu_recovery
+    check = unittest.TestCase()
+    before, header, base = patch.read_archive(source)
+    after, updated, offset = patch.read_archive(output)
 
+    def read(name):
+        return patch.read_entry(before, base, patch.entry(header, name))
+
+    with before, after, source.open("rb") as stream:
+        fingerprint = hashlib.file_digest(stream, "sha256").hexdigest()
+        version = json.loads(read("package.json"))["version"]
+        main = read(patch.MAIN_BUNDLE).decode()
+        module, helpers = gpu.review(version, fingerprint, main, read, patch.function)
+        info = patch.entry(updated, patch.MAIN_BUNDLE)
+        actual = patch.read_entry(after, offset, info)
+        prefix = 'import { configureOpenBotServerGraphics } from "/usr/local/lib/openbot-graphics/runtime.mjs";\n'
+        check.assertEqual(actual, (prefix + main.replace(module, gpu.patch(module), 1)).encode())
+        check.assertEqual(json.loads(policy_path.read_text()), {
+            "helpers": helpers, "upstream": module, "patched": gpu.section(actual.decode())})
+        check.assertEqual(int(info["offset"]), source.stat().st_size - base)
+        info.update(patch.entry(header, patch.MAIN_BUNDLE))
+        check.assertTrue(header == updated, "unexpected ASAR metadata change")
+        before.seek(base)
+        after.seek(offset)
+        while block := before.read(1024 * 1024):
+            check.assertTrue(block == after.read(len(block)), "unrelated ASAR payload changed")
+        check.assertEqual(after.read(), actual)
+        subprocess.run(["node", "--input-type=module", "--check"], input=actual, check=True)
+        print("PASS: main syntax, ASAR integrity, untouched original payload and policy provenance.")
+
+        # Keep the release pin passing while mutating the extracted content to
+        # prove that updating the pin alone cannot bless semantic changes.
+        def reject(text=main, loader=read, release=version, sha=fingerprint):
+            with contextlib.redirect_stdout(io.StringIO()), check.assertRaises(ValueError):
+                gpu.review(release, sha, text, loader, patch.function)
+
+        reject(release="999.999.999")
+        reject(sha="0" * 64)
+        reject(actual.decode())
+        for anchor in ("app.enableSandbox();", gpu.CALL,
+                       "2592e5", "crashExits.length >= 6", "loopExits.length >= 10", "activeGpuFailure(input.crash",
+                       "confirmHealthyGpuStart({", "isUnexpectedGpuExit(details)", "CRASH_LIMIT_OFF =",
+                       "isString(value.appVersion)", "isDynamicRecord(value)", "Math.min(value.writtenAt, mtimeMs)"):
+            check.assertIn(anchor, main)
+            reject(main.replace(anchor, "changed", 1))
+        for name, (local, _) in gpu.DEPENDENCIES.items():
+            chunk, source_text = gpu.imported_chunk(main, name, read)
+            for key in (name, *local):
+                original = patch.function(source_text, key)
+                changed = source_text.replace(original, original.replace("{", "{/*drift*/", 1), 1)
+                reject(loader=lambda path: changed.encode() if path == "out/main/" + chunk else read(path))
+            reject(loader=lambda path: source_text.replace(name + " as ", "other as ").encode()
+                   if path == "out/main/" + chunk else read(path))
+        with check.assertRaises(ValueError):
+            gpu.patch(gpu.patch(module))
+        with check.assertRaises(ValueError):
+            gpu.patch(module + module)
+        print("PASS: unknown release, ASAR, duplicate, call site, sandbox, policy, split helper and export drift refused.")
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ["--release"]:
+        check_release(*map(Path, sys.argv[2:]))
+    else:
+        unittest.main()

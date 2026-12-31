@@ -19,8 +19,10 @@ scripts/*
 !scripts/update-template.php
 !scripts/test-transforms.sh
 !scripts/patch-graphics.py
+!scripts/gpu_recovery.py
 !scripts/graphics-runtime.mjs
 !scripts/test-graphics-policy.mjs
+!scripts/test-gpu-recovery.mjs
 !scripts/test-graphics-patch.py
 !validation/
 validation/*

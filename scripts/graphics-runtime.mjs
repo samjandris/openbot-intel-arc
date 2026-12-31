@@ -1,7 +1,7 @@
 // Linux server extension. No listening debug port, profile import, or sandbox changes.
 import { BrowserWindow, WebContentsView } from 'electron';
 import { mkdtemp, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { accessSync, constants, lstatSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -21,6 +21,13 @@ export function configureOpenBotServerGraphics(app, options, mode) {
   if (!options.server || process.env.OPENBOT_SERVER_GPU !== '1') return;
   let renderDevice;
   try {
+    // A host sysfs entry alone does not establish access inside the container.
+    const node = '/dev/dri/renderD128';
+    const stat = lstatSync(node);
+    accessSync(node, constants.R_OK | constants.W_OK);
+    // Linux DRM major 226, render minor 128 (both fit the low eight bits).
+    if (!stat.isCharacterDevice() || stat.rdev !== (226 << 8 | 128) ||
+        process.getuid() !== 1000 || process.getgid() !== 1000) throw new Error('Unexpected DRM mapping or identity');
     renderDevice = {
       vendor: readFileSync('/sys/class/drm/renderD128/device/vendor', 'utf8').trim(),
       device: readFileSync('/sys/class/drm/renderD128/device/device', 'utf8').trim(),
@@ -46,7 +53,11 @@ export function configureOpenBotServerGraphics(app, options, mode) {
     const report = { mode, renderDevice, uid: process.getuid(), electron: process.versions.electron, directory };
     try {
       await delay(1500);
-      if (process.env.OPENBOT_GPU_SELF_TEST === '1') report.browser = await browserCheck(directory);
+      if (mode.hardwareAcceleration && process.env.OPENBOT_GPU_SELF_TEST === '1') {
+        if (app.commandLine.hasSwitch('no-sandbox') || app.commandLine.hasSwitch('disable-gpu-sandbox') ||
+            process.env.ELECTRON_DISABLE_SANDBOX === '1') throw new Error('Browser sandbox disabled');
+        report.browser = await browserCheck(directory);
+      }
       report.features = app.getGPUFeatureStatus();
       const info = await deadline(app.getGPUInfo('complete'), 10000, 'GPU information');
       report.devices = info.gpuDevice;
@@ -120,7 +131,7 @@ async function browserCheck(directory) {
     const at = (64 * size.width + 64) * 4;
     const pixel = Array.from(bitmap.subarray(at, at + 4));
     await writeFile(join(directory, 'browser.png'), shot.toPNG(), { mode: 0o600 });
-    if (pixel[1] < 200 || pixel[0] > 40 || pixel[2] > 40 || animationFrames < 10 || frames < 1) {
+    if (pixel.length !== 4 || pixel[1] < 200 || pixel[0] > 40 || pixel[2] > 40 || animationFrames < 10 || frames < 1) {
       throw new Error('WebGL screenshot or live JPEG capture failed');
     }
     async function click(x, y) {
@@ -140,7 +151,7 @@ async function browserCheck(directory) {
     if (navigation.pathname !== '/second' || navigation.searchParams.get('value') !== 'a380-check') throw new Error('Browser navigation failed');
     await contents.debugger.sendCommand('Page.stopScreencast');
     const preferences = contents.getLastWebPreferences();
-    if (!preferences.sandbox || !preferences.contextIsolation || preferences.nodeIntegration || !preferences.webSecurity) {
+    if (preferences.sandbox !== true || preferences.contextIsolation !== true || preferences.nodeIntegration !== false || preferences.webSecurity !== true) {
       throw new Error('Browser security preferences changed');
     }
     return { renderer, animationFrames, jpegFrames: frames, screenshotSize: size, greenPixel: pixel, input: true, navigation: true,

@@ -4,7 +4,7 @@ FROM ${BASE_IMAGE} AS upstream
 
 FROM python:3.13-slim-bookworm AS graphics-patch
 COPY --from=upstream /opt/OpenBot/app/resources/app.asar /upstream/app.asar
-COPY scripts/patch-graphics.py /patch-graphics.py
+COPY scripts/patch-graphics.py scripts/gpu_recovery.py /
 RUN python /patch-graphics.py /upstream/app.asar /patched/app.asar /patched/policy.json
 
 FROM upstream

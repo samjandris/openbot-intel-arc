@@ -5,4 +5,5 @@
 !scripts/gpu-test.sh
 !scripts/video-encode.sh
 !scripts/patch-graphics.py
+!scripts/gpu_recovery.py
 !scripts/graphics-runtime.mjs
